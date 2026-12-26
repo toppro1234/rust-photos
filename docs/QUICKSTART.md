@@ -6,7 +6,7 @@ Get started with Rust Photos in 5 minutes.
 
 ### Windows
 1. Download `rust-photos-windows.exe`
-2. To use AI tools, run `setup_mobilesam.bat` once.
+2. To use AI tools with NVIDIA GPU acceleration, run `python setup_ai_venv.py --torch-profile cu128`.
 3. Run `rust-photos-windows.exe`.
 
 ### Linux
@@ -109,7 +109,8 @@ Get started with Rust Photos in 5 minutes.
 ## 🐛 Quick Troubleshooting
 
 **AI features not working?**
-- Run setup script: `setup_mobilesam.bat` or `setup_mobilesam.sh`
+- Windows: run `python setup_ai_venv.py --torch-profile cu128`
+- Linux: run `./setup_mobilesam.sh`
 - Check Python installed: `python --version` (need 3.9+)
 
 **Smart Select too slow?**

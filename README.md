@@ -10,8 +10,9 @@ A desktop photo viewer and editor for Windows and Linux. The core app is written
 ```
 The Python setup is only needed for AI features:
 ```powershell
-.\setup_mobilesam.bat
+python .\setup_ai_venv.py --torch-profile cu128
 ```
+Use `--torch-profile cpu` instead if you do not need NVIDIA GPU acceleration.
 
 ### Linux
 ```bash
