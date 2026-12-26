@@ -1,0 +1,88 @@
+rust-photos - Complete Package
+===============================
+
+📦 WHAT'S INCLUDED:
+
+Executables:
+  • rust-photos-windows.exe (15.56 MB) - Windows binary
+  • rust-photos-linux (25.5 MB) - Linux binary
+
+OCR Setup:
+  • setup_ocr.bat - Double-click to set up OCR on Windows
+  • setup_ocr.ps1 - PowerShell setup automation
+  • README_OCR.md - Quick start guide for OCR
+  • OCR_SETUP.md - Detailed setup instructions
+
+Documentation:
+  • FEATURES_COMPLETE.md - Complete feature list and status
+  • PACKAGE_CONTENTS.txt - This file
+
+🚀 QUICK START:
+
+1. Run rust-photos-windows.exe (Windows) or rust-photos-linux (Linux)
+2. Open an image to start viewing
+3. Try the features:
+   - Mouse wheel to zoom (up to 800%)
+   - Arrow keys or circular buttons to navigate
+   - Settings → Performance → Enable real-time upscaling
+   - Adjust sharpen strength for clearer images
+
+4. (Optional) Set up OCR:
+   - Windows: Double-click setup_ocr.bat
+   - Linux: Install tesseract-ocr via package manager
+   - See README_OCR.md for details
+
+✨ KEY FEATURES:
+
+Viewer:
+  ✓ Zoom to 800% like Windows Photos
+  ✓ Zoom to cursor position
+  ✓ Real-time Lanczos3 upscaling (1.0x - 4.0x)
+  ✓ High-pass sharpening for digital art (0.0 - 3.0x)
+  ✓ OCR text extraction (100+ languages)
+  ✓ Glass morphism modern UI
+  ✓ Library panel with folder tree
+  ✓ Customizable keyboard shortcuts
+
+Editor:
+  ✓ Full adjustment controls
+  ✓ AI background removal
+  ✓ Filters and effects
+  ✓ Markup tools
+  ✓ Crop, rotate, flip
+  ✓ Undo/redo
+
+📋 SYSTEM REQUIREMENTS:
+
+Windows:
+  • Windows 10 or later
+  • 4GB RAM minimum
+  • GPU with OpenGL 3.3+ support
+
+Linux:
+  • Modern distribution (Ubuntu 20.04+, Fedora 36+, etc.)
+  • 4GB RAM minimum
+  • OpenGL 3.3+ support
+  • X11 or Wayland
+
+🔧 OPTIONAL: OCR Setup
+
+OCR requires Tesseract (~100 MB):
+  • Windows: Run setup_ocr.bat (automatic download & install)
+  • Linux: sudo apt install tesseract-ocr (or equivalent)
+
+See README_OCR.md for detailed instructions.
+
+💡 TIPS:
+
+• Use real-time upscaling for small images to view at higher quality
+• Combine upscaling + sharpening for best results on anime/digital art
+• High-pass sharpening works better than unsharp mask on sharp content
+• OCR works best on high-contrast, horizontal text
+• All settings are saved automatically
+
+📧 SUPPORT:
+
+For issues, feature requests, or questions, see the project repository.
+
+Enjoy rust-photos! 🎨📷

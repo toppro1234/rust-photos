@@ -1,0 +1,28 @@
+English language data (eng.traineddata) is already here!
+Now you just need tesseract.exe
+
+OPTION 1 - Quick (if you have Tesseract installed):
+=================================================
+If you have Tesseract installed on your system, just copy tesseract.exe here:
+
+From: C:\Program Files\Tesseract-OCR\tesseract.exe
+To:   This folder (d:\rust_project\rust-photos\tesseract\)
+
+OPTION 2 - Download portable:
+==============================
+1. Download from: https://digi.bib.uni-mannheim.de/tesseract/tesseract-ocr-w64-setup-5.4.0.20240606.exe
+2. Run the installer
+3. Copy tesseract.exe from C:\Program Files\Tesseract-OCR\ to here
+
+OPTION 3 - Alternative download:
+=================================
+Get pre-built binary from: https://github.com/UB-Mannheim/tesseract/releases
+Download: tesseract-ocr-w64-setup-5.x.x.exe
+
+After getting tesseract.exe, you should have:
+  tesseract/
+  ├── tesseract.exe        ← You need this
+  └── tessdata/
+      └── eng.traineddata  ← Already downloaded ✓
+
+Then OCR will work in rust-photos!

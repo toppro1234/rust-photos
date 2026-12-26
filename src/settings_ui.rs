@@ -1,0 +1,1256 @@
+use super::*;
+
+impl PhotosApp {
+    pub(super) fn draw_settings_overlay(&mut self) {
+        let sw = screen_width();
+        let sh = screen_height();
+        draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(0, 0, 0, 105));
+
+        let panel_w = 720.0_f32.min((sw - 20.0).max(0.0));
+        let panel_h = (sh - 20.0).max(100.0).min(760.0);
+        let panel_top = ((sh - panel_h) * 0.5).max(10.0);
+        let panel = Rect::new(
+            ((sw - panel_w) * 0.5).max(10.0),
+            panel_top,
+            panel_w,
+            panel_h,
+        );
+        let outer_r = (self.settings.corner_radius * 1.4).clamp(0.0, 22.0);
+        draw_glass_panel(panel, outer_r, &self.palette, false);
+
+        let m = vec2(mouse_position().0, mouse_position().1);
+        let gear_rect = if sw < 700.0 {
+            Rect::new(sw - 40.0, 17.0, 28.0, 28.0)
+        } else if sw < 1100.0 && self.mode == EditorMode::Single {
+            Rect::new(sw - 40.0, 17.0, 30.0, 28.0)
+        } else {
+            Rect::new(sw - 50.0, 17.0, 30.0, 28.0)
+        };
+        let capture_was_active = self.shortcut_capture.is_some();
+        if capture_was_active {
+            self.capture_shortcut_input();
+        }
+        if !capture_was_active
+            && !self.ui_blocked
+            && ((is_mouse_button_pressed(MouseButton::Left)
+                && !panel.contains(m)
+                && !gear_rect.contains(m))
+                || is_key_pressed(KeyCode::Escape))
+        {
+            self.show_settings = false;
+            return;
+        }
+
+        self.text(
+            "Settings",
+            panel.x + 16.0,
+            panel.y + 26.0,
+            16.0,
+            self.palette.text_primary,
+        );
+        if self.button(
+            Rect::new(panel.x + panel.w - 38.0, panel.y + 10.0, 26.0, 24.0),
+            "x",
+            false,
+            false,
+        ) {
+            self.show_settings = false;
+            return;
+        }
+
+        let px = panel.x + 16.0;
+        let pw = panel.w - 32.0;
+        let tabs = [
+            (SettingsTab::Appearance, "Appearance"),
+            (SettingsTab::Editing, "Editing"),
+            (SettingsTab::Performance, "Performance"),
+            (SettingsTab::Slideshow, "Slideshow"),
+            (SettingsTab::Shortcuts, "Keyboard"),
+        ];
+        let tab_gap = 6.0;
+        let tab_w = ((pw - tab_gap * (tabs.len() - 1) as f32) / tabs.len() as f32).max(1.0);
+        for (index, (tab, label)) in tabs.iter().enumerate() {
+            let rect = Rect::new(
+                px + index as f32 * (tab_w + tab_gap),
+                panel.y + 40.0,
+                tab_w,
+                28.0,
+            );
+            if self.button(rect, label, self.settings_tab == *tab, false) {
+                let cancelled_capture = self.shortcut_capture.take().is_some();
+                self.settings_tab = *tab;
+                self.settings_scroll = 0.0;
+                self.settings_scrolling = false;
+                self.shortcut_scroll = 0.0;
+                self.shortcut_scrolling = false;
+                self.shortcut_message =
+                    cancelled_capture.then(|| "Shortcut assignment cancelled".to_string());
+                self.accent_hex_focused = false;
+            }
+        }
+
+        let content_top = panel.y + 82.0;
+        let content_bottom = (panel.y + panel.h - 52.0).max(content_top + 1.0);
+        let content_viewport = Rect::new(px, content_top, pw, content_bottom - content_top);
+        let format_area_width = (pw - 24.0).max(0.0);
+        let format_columns = format_button_columns(format_area_width);
+        let format_rows = (6 + format_columns - 1) / format_columns;
+        let content_height = match self.settings_tab {
+            SettingsTab::Appearance => 820.0,
+            SettingsTab::Editing => 310.0 + (format_rows - 1) as f32 * 30.0,
+            SettingsTab::Performance => 460.0,
+            SettingsTab::Slideshow => 232.0,
+            SettingsTab::Shortcuts => content_viewport.h,
+        };
+        let max_settings_scroll = (content_height - content_viewport.h).max(0.0);
+        self.settings_scroll = self.settings_scroll.clamp(0.0, max_settings_scroll);
+        if self.settings_tab == SettingsTab::Shortcuts {
+            self.settings_scroll = 0.0;
+            self.settings_scrolling = false;
+        } else if !self.ui_blocked && content_viewport.contains(m) {
+            let wheel = self.scroll_delta();
+            if wheel.abs() > 0.0 {
+                self.settings_scroll =
+                    (self.settings_scroll - wheel * 28.0).clamp(0.0, max_settings_scroll);
+            }
+        }
+
+        let settings_track = Rect::new(
+            panel.x + panel.w - 11.0,
+            content_top,
+            5.0,
+            content_viewport.h,
+        );
+        let settings_track_hit = Rect::new(
+            settings_track.x - 7.0,
+            settings_track.y,
+            18.0,
+            settings_track.h,
+        );
+        if is_mouse_button_released(MouseButton::Left) {
+            self.settings_scrolling = false;
+        }
+        if max_settings_scroll > 0.0 {
+            let thumb_h = ((content_viewport.h / content_height) * content_viewport.h)
+                .max(24.0)
+                .min(content_viewport.h);
+            let thumb_travel = (content_viewport.h - thumb_h).max(1.0);
+            let thumb_y = content_top + self.settings_scroll / max_settings_scroll * thumb_travel;
+            let thumb = Rect::new(settings_track.x, thumb_y, settings_track.w, thumb_h);
+            if !self.ui_blocked
+                && is_mouse_button_pressed(MouseButton::Left)
+                && settings_track_hit.contains(m)
+            {
+                self.settings_scrolling = true;
+                self.settings_scroll_drag_offset = if thumb.contains(m) {
+                    m.y - thumb.y
+                } else {
+                    thumb_h * 0.5
+                };
+            }
+            if self.settings_scrolling && is_mouse_button_down(MouseButton::Left) {
+                let fraction = ((m.y - content_top - self.settings_scroll_drag_offset)
+                    / thumb_travel)
+                    .clamp(0.0, 1.0);
+                self.settings_scroll = fraction * max_settings_scroll;
+            }
+        } else {
+            self.settings_scroll = 0.0;
+            self.settings_scrolling = false;
+        }
+
+        let previous_content_blocked = self.ui_blocked;
+        self.ui_blocked |= !content_viewport.contains(m) || self.settings_scrolling;
+        unsafe {
+            get_internal_gl().quad_gl.scissor(Some((
+                content_viewport.x as i32,
+                content_viewport.y as i32,
+                content_viewport.w.max(0.0) as i32,
+                content_viewport.h.max(0.0) as i32,
+            )));
+        }
+
+        let mut y = content_top - self.settings_scroll;
+        let mut changed = false;
+        let card_r = (outer_r - 5.0).max(0.0);
+
+        if self.settings_tab == SettingsTab::Appearance {
+            draw_glass_panel(Rect::new(px, y, pw, 54.0), card_r, &self.palette, true);
+            draw_texture_ex(
+                &self.logo_tex,
+                px + 10.0,
+                y + 9.0,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(36.0, 36.0)),
+                    ..Default::default()
+                },
+            );
+            self.text(
+                "Rust Photos Studio",
+                px + 56.0,
+                y + 24.0,
+                14.0,
+                self.palette.text_primary,
+            );
+            self.text(
+                "Rust Photos Studio",
+                px + 56.0,
+                y + 42.0,
+                12.0,
+                self.palette.text_muted,
+            );
+        }
+        y += 66.0;
+
+        if self.settings_tab == SettingsTab::Appearance {
+            draw_glass_panel(Rect::new(px, y, pw, 770.0), card_r, &self.palette, true);
+            let mut cy = y + 14.0;
+            self.accent_hex_focused = false;
+
+            self.text(
+                "Color Mode",
+                px + 12.0,
+                cy + 6.0,
+                13.5,
+                self.palette.text_primary,
+            );
+            cy += 20.0;
+            let modes = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
+            let active_mode = match self.settings.theme_mode {
+                ThemeMode::Dark => 0,
+                ThemeMode::Light => 1,
+                ThemeMode::System => 2,
+            };
+            if let Some(next_mode) = self.segmented_bar(
+                Rect::new(px + 12.0, cy, pw - 24.0, 28.0),
+                &["Dark", "Light", "System"],
+                active_mode,
+            ) {
+                self.settings.theme_mode = modes[next_mode];
+                changed = true;
+            }
+            cy += 38.0;
+
+            self.text(
+                "Style",
+                px + 12.0,
+                cy + 6.0,
+                13.5,
+                self.palette.text_primary,
+            );
+            cy += 20.0;
+
+            let sg = 4.0;
+            let sw = (pw - 24.0 - sg * 3.0) / 4.0;
+            for (i, theme) in GlassTheme::ALL.iter().copied().enumerate() {
+                let col = (i % 4) as f32;
+                let row = (i / 4) as f32;
+                let rect = Rect::new(px + 12.0 + col * (sw + sg), cy + row * 32.0, sw, 28.0);
+                if self.button(rect, theme.label(), self.settings.theme == theme, false) {
+                    self.settings.theme = theme;
+                    changed = true;
+                }
+            }
+            cy += 72.0;
+
+            let (ar, ag, ab) = parse_hex_rgb(&self.settings.accent_hex).unwrap_or((155, 123, 231));
+            let mut acc_col = [ar, ag, ab, 255];
+            let mut acc_tab = self.accent_picker_tab;
+            let (picker_h, acc_chg) = self.draw_office_color_picker(
+                "acc",
+                "acc_r",
+                "acc_g",
+                "acc_b",
+                px + 12.0,
+                cy,
+                pw - 24.0,
+                "Accent Color",
+                &mut acc_tab,
+                &mut acc_col,
+                false,
+            );
+            self.accent_picker_tab = acc_tab;
+            if acc_chg {
+                let hex = format!("{:02X}{:02X}{:02X}", acc_col[0], acc_col[1], acc_col[2]);
+                self.settings.accent_hex = hex.clone();
+                self.accent_hex_input = hex;
+                changed = true;
+            }
+            cy += picker_h + 14.0;
+
+            self.text(
+                "Glass Material",
+                px + 12.0,
+                cy + 6.0,
+                13.5,
+                self.palette.text_primary,
+            );
+            cy += 20.0;
+            let material_index = match self.settings.glass_material {
+                GlassMaterial::Regular => 0,
+                GlassMaterial::Clear => 1,
+            };
+            if let Some(next_material) = self.segmented_bar(
+                Rect::new(px + 12.0, cy, pw - 24.0, 28.0),
+                &["Regular", "Clear"],
+                material_index,
+            ) {
+                self.settings.glass_material = GlassMaterial::ALL[next_material];
+                changed = true;
+            }
+            cy += 32.0;
+            let material_hint = self.fit_text_to_width(
+                "Regular favors legibility; Clear lets photos show through.",
+                pw - 24.0,
+                11,
+            );
+            self.text(
+                &material_hint,
+                px + 12.0,
+                cy + 10.0,
+                11.0,
+                self.palette.text_muted,
+            );
+            cy += 22.0;
+
+            let mut op = self.settings.glass_opacity;
+            let op_str = format!("{:.0}%", op * 100.0);
+            if self.settings.reduce_transparency {
+                self.text(
+                    "Surface opacity is fixed for readability",
+                    px + 12.0,
+                    cy + 18.0,
+                    11.0,
+                    self.palette.text_muted,
+                );
+            } else if self.slider_fmt(
+                Rect::new(px + 12.0, cy, pw - 24.0, 26.0),
+                "Surface Opacity",
+                &mut op,
+                0.45,
+                1.0,
+                &op_str,
+            ) {
+                self.settings.glass_opacity = op;
+                changed = true;
+            }
+            cy += 36.0;
+
+            let mut cr = self.settings.corner_radius;
+            let cr_str = format!("{:.0} px", cr);
+            if self.slider_fmt(
+                Rect::new(px + 12.0, cy, pw - 24.0, 26.0),
+                "Corner Radius",
+                &mut cr,
+                0.0,
+                18.0,
+                &cr_str,
+            ) {
+                self.settings.corner_radius = cr;
+                changed = true;
+            }
+            cy += 36.0;
+
+            let mut reduce_transparency = self.settings.reduce_transparency;
+            if self.ios_toggle(
+                Rect::new(px + 12.0, cy, pw - 24.0, 26.0),
+                "Reduce Transparency",
+                &mut reduce_transparency,
+            ) {
+                self.settings.reduce_transparency = reduce_transparency;
+                changed = true;
+            }
+            cy += 26.0;
+            let contrast_hint = self.fit_text_to_width(
+                "Uses opaque surfaces and stronger edges for readability.",
+                pw - 24.0,
+                11,
+            );
+            self.text(
+                &contrast_hint,
+                px + 12.0,
+                cy + 10.0,
+                11.0,
+                self.palette.text_muted,
+            );
+            cy += 22.0;
+
+            let mut grid_on = self.settings.show_checkerboard;
+            if self.ios_toggle(
+                Rect::new(px + 12.0, cy, pw - 24.0, 26.0),
+                "Transparency Grid",
+                &mut grid_on,
+            ) {
+                self.settings.show_checkerboard = grid_on;
+                changed = true;
+            }
+            cy += 28.0;
+            let mut toast_on = self.settings.show_toasts;
+            if self.ios_toggle(
+                Rect::new(px + 12.0, cy, pw - 24.0, 26.0),
+                "Toast Notifications",
+                &mut toast_on,
+            ) {
+                self.settings.show_toasts = toast_on;
+                changed = true;
+            }
+            cy += 28.0;
+            let mut hints_on = self.settings.show_hints;
+            if self.ios_toggle(
+                Rect::new(px + 12.0, cy, pw - 24.0, 26.0),
+                "Helper Hints",
+                &mut hints_on,
+            ) {
+                self.settings.show_hints = hints_on;
+                changed = true;
+            }
+        }
+
+        if self.settings_tab == SettingsTab::Editing {
+            y = content_top - self.settings_scroll;
+            let fmts = [
+                ExportFormat::Png,
+                ExportFormat::Jpg,
+                ExportFormat::Webp,
+                ExportFormat::Avif,
+                ExportFormat::Tiff,
+                ExportFormat::Bmp,
+            ];
+            let format_gap = 4.0;
+            let format_area_width = (pw - 24.0).max(0.0);
+            let format_columns = format_button_columns(format_area_width);
+            let format_rows = (fmts.len() + format_columns - 1) / format_columns;
+            let format_button_width = ((format_area_width
+                - format_gap * (format_columns - 1) as f32)
+                / format_columns as f32)
+                .max(1.0);
+            let card_height = 310.0 + (format_rows - 1) as f32 * 30.0;
+            draw_glass_panel(
+                Rect::new(px, y, pw, card_height),
+                card_r,
+                &self.palette,
+                true,
+            );
+            let mut fy = y + 14.0;
+            self.text(
+                "Features & Defaults",
+                px + 12.0,
+                fy + 6.0,
+                13.5,
+                self.palette.text_primary,
+            );
+            fy += 20.0;
+
+            for (i, fmt) in fmts.iter().enumerate() {
+                let column = i % format_columns;
+                let row = i / format_columns;
+                if self.button(
+                    Rect::new(
+                        px + 12.0 + column as f32 * (format_button_width + format_gap),
+                        fy + row as f32 * 30.0,
+                        format_button_width,
+                        26.0,
+                    ),
+                    fmt.label(),
+                    self.settings.default_format == *fmt,
+                    false,
+                ) {
+                    self.settings.default_format = *fmt;
+                    changed = true;
+                }
+            }
+            fy += format_rows as f32 * 30.0 + 6.0;
+
+            let mut def_q = self.settings.default_jpeg_quality as f32;
+            let def_q_str = format!("{:.0}%", def_q);
+            if self.slider_fmt(
+                Rect::new(px + 12.0, fy, pw - 24.0, 26.0),
+                "Default Save Quality",
+                &mut def_q,
+                60.0,
+                100.0,
+                &def_q_str,
+            ) {
+                self.settings.default_jpeg_quality = def_q.round().clamp(60.0, 100.0) as u8;
+                changed = true;
+            }
+            fy += 36.0;
+
+            let mut def_br = self.settings.default_brush_size;
+            let def_br_str = format!("{:.0} px", def_br);
+            if self.slider_fmt(
+                Rect::new(px + 12.0, fy, pw - 24.0, 26.0),
+                "Default Brush Size",
+                &mut def_br,
+                8.0,
+                90.0,
+                &def_br_str,
+            ) {
+                self.settings.default_brush_size = def_br;
+                self.brush_radius = def_br;
+                changed = true;
+            }
+            fy += 36.0;
+
+            let mut def_bl = self.settings.default_blur_radius;
+            let def_bl_str = format!("{:.0} px", def_bl);
+            if self.slider_fmt(
+                Rect::new(px + 12.0, fy, pw - 24.0, 26.0),
+                "Default Portrait Blur",
+                &mut def_bl,
+                4.0,
+                40.0,
+                &def_bl_str,
+            ) {
+                self.settings.default_blur_radius = def_bl;
+                self.blur_radius = def_bl;
+                changed = true;
+            }
+            fy += 38.0;
+
+            self.text(
+                "Undo Limit:",
+                px + 12.0,
+                fy + 17.0,
+                12.5,
+                self.palette.text_muted,
+            );
+            let limits = [10usize, 15, 30];
+            let lbw = 52.0;
+            for (i, &lim) in limits.iter().enumerate() {
+                let lbl = format!("{}", lim);
+                if self.button(
+                    Rect::new(px + 122.0 + i as f32 * (lbw + 6.0), fy, lbw, 26.0),
+                    &lbl,
+                    self.settings.undo_limit == lim,
+                    false,
+                ) {
+                    self.settings.undo_limit = lim;
+                    changed = true;
+                }
+            }
+            fy += 48.0;
+
+            // Scroll sensitivity slider
+            let mut sens = self.settings.scroll_sensitivity;
+            let sens_label = format!("{:.1}x", sens);
+            if self.slider_fmt(
+                Rect::new(px + 12.0, fy, pw - 24.0, 26.0),
+                "Scroll Sensitivity",
+                &mut sens,
+                0.1,
+                5.0,
+                &sens_label,
+            ) {
+                self.settings.scroll_sensitivity = sens.clamp(0.1, 5.0);
+                changed = true;
+            }
+            self.text(
+                "0.1 = slow  |  1.0 = default  |  5.0 = fast",
+                px + 12.0,
+                fy + 32.0,
+                11.0,
+                self.palette.text_muted,
+            );
+        }
+
+        if self.settings_tab == SettingsTab::Performance {
+            y = content_top - self.settings_scroll;
+            draw_glass_panel(Rect::new(px, y, pw, 460.0), card_r, &self.palette, true);
+            self.text(
+                "Real-time Upscaling",
+                px + 12.0,
+                y + 24.0,
+                14.0,
+                self.palette.text_primary,
+            );
+            self.text(
+                "Choose a resampling kernel for real-time image upscaling.",
+                px + 12.0,
+                y + 46.0,
+                12.0,
+                self.palette.text_muted,
+            );
+            self.text(
+                "Upscaling is preview-only and does not change the saved original.",
+                px + 12.0,
+                y + 64.0,
+                12.0,
+                self.palette.text_muted,
+            );
+
+            let toggle_w = pw - 24.0;
+            if self.button(
+                Rect::new(px + 12.0, y + 90.0, toggle_w, 30.0),
+                if self.settings.realtime_upscale_enabled {
+                    "Real-time Upscaling: On"
+                } else {
+                    "Real-time Upscaling: Off"
+                },
+                self.settings.realtime_upscale_enabled,
+                false,
+            ) {
+                self.settings.realtime_upscale_enabled = !self.settings.realtime_upscale_enabled;
+                changed = true;
+                // Refresh texture when toggling
+                self.refresh_preview_texture();
+            }
+
+            let mut factor = self.settings.realtime_upscale_factor;
+            let factor_label = if factor <= 1.0 {
+                "Off (1.0x)".to_string()
+            } else {
+                format!("{:.1}x", factor)
+            };
+
+            let slider_active = self.slider_fmt(
+                Rect::new(px + 12.0, y + 136.0, pw - 24.0, 34.0),
+                "Upscale Factor",
+                &mut factor,
+                1.0,
+                4.0,
+                &factor_label,
+            );
+
+            if slider_active {
+                self.settings.realtime_upscale_factor = factor.clamp(1.0, 4.0);
+                changed = true;
+                self.upscale_slider_dragging = true;
+                // Invalidate cache while dragging
+                self.upscale_cache_key = None;
+            } else if self.upscale_slider_dragging {
+                // Just released - refresh now
+                self.upscale_slider_dragging = false;
+                self.refresh_preview_texture();
+            }
+
+            self.text(
+                "Resampling Filter",
+                px + 12.0,
+                y + 184.0,
+                12.0,
+                self.palette.text_muted,
+            );
+            let filter_w = (pw - 32.0) / 3.0;
+            for (index, filter) in UpscaleFilter::ALL.into_iter().enumerate() {
+                let col = index % 3;
+                let row = index / 3;
+                let rect = Rect::new(
+                    px + 12.0 + col as f32 * (filter_w + 4.0),
+                    y + 192.0 + row as f32 * 29.0,
+                    filter_w,
+                    26.0,
+                );
+                if self.button(
+                    rect,
+                    filter.label(),
+                    self.settings.realtime_upscale_filter == filter,
+                    false,
+                ) && self.settings.realtime_upscale_filter != filter
+                {
+                    self.settings.realtime_upscale_filter = filter;
+                    self.upscale_cache_key = None;
+                    self.refresh_preview_texture();
+                    changed = true;
+                }
+            }
+
+            self.text(
+                "Higher upscale factors use more memory and processing.",
+                px + 12.0,
+                y + 315.0,
+                11.0,
+                self.palette.text_muted,
+            );
+
+            // Sharpen toggle
+            if self.button(
+                Rect::new(px + 12.0, y + 335.0, pw - 24.0, 30.0),
+                if self.settings.realtime_upscale_sharpen {
+                    "Post-Sharpen: On (Recommended)"
+                } else {
+                    "Post-Sharpen: Off"
+                },
+                self.settings.realtime_upscale_sharpen,
+                false,
+            ) {
+                self.settings.realtime_upscale_sharpen = !self.settings.realtime_upscale_sharpen;
+                changed = true;
+                // Invalidate cache when sharpen changes
+                self.upscale_cache_key = None;
+            }
+
+            // Sharpen amount slider (only show when sharpen is enabled)
+            if self.settings.realtime_upscale_sharpen {
+                let mut amount = self.settings.realtime_upscale_sharpen_amount;
+                let amount_label = format!("{:.1}x", amount);
+
+                let slider_active = self.slider_fmt(
+                    Rect::new(px + 12.0, y + 379.0, pw - 24.0, 34.0),
+                    "Sharpen Strength",
+                    &mut amount,
+                    0.0,
+                    3.0,
+                    &amount_label,
+                );
+
+                if slider_active {
+                    self.settings.realtime_upscale_sharpen_amount = amount.clamp(0.0, 3.0);
+                    changed = true;
+                    self.sharpen_slider_dragging = true;
+                    // Invalidate cache while dragging
+                    self.upscale_cache_key = None;
+                } else if self.sharpen_slider_dragging {
+                    // Just released - refresh now
+                    self.sharpen_slider_dragging = false;
+                    self.refresh_preview_texture();
+                }
+
+                self.text(
+                    "0.0 = no sharpen  |  1.0 = balanced (default)  |  2.0+ = very sharp",
+                    px + 12.0,
+                    y + 426.0,
+                    11.0,
+                    self.palette.text_muted,
+                );
+            } else {
+                self.text(
+                    "Applies sharpening after upscale to restore edge detail and clarity.",
+                    px + 12.0,
+                    y + 382.0,
+                    12.0,
+                    self.palette.text_muted,
+                );
+            }
+        }
+
+        if self.settings_tab == SettingsTab::Slideshow {
+            y = content_top - self.settings_scroll;
+            draw_glass_panel(Rect::new(px, y, pw, 232.0), card_r, &self.palette, true);
+            self.text(
+                "Slideshow",
+                px + 12.0,
+                y + 24.0,
+                14.0,
+                self.palette.text_primary,
+            );
+            self.text(
+                "Choose how long each photo stays on screen and how playback behaves.",
+                px + 12.0,
+                y + 46.0,
+                12.0,
+                self.palette.text_muted,
+            );
+            let mut interval = self.settings.slideshow_interval_seconds;
+            let interval_label = format!("{:.1} sec", interval);
+            if self.slider_fmt(
+                Rect::new(px + 12.0, y + 66.0, pw - 24.0, 34.0),
+                "Time between photos",
+                &mut interval,
+                1.0,
+                30.0,
+                &interval_label,
+            ) {
+                self.settings.slideshow_interval_seconds = interval.clamp(1.0, 30.0);
+                changed = true;
+            }
+            let toggle_w = (pw - 32.0) * 0.5;
+            if self.button(
+                Rect::new(px + 12.0, y + 124.0, toggle_w, 30.0),
+                if self.settings.slideshow_loop {
+                    "Loop folder: On"
+                } else {
+                    "Loop folder: Off"
+                },
+                self.settings.slideshow_loop,
+                false,
+            ) {
+                self.settings.slideshow_loop = !self.settings.slideshow_loop;
+                changed = true;
+            }
+            if self.button(
+                Rect::new(px + 20.0 + toggle_w, y + 124.0, toggle_w, 30.0),
+                if self.settings.slideshow_fullscreen {
+                    "Auto full screen: On"
+                } else {
+                    "Auto full screen: Off"
+                },
+                self.settings.slideshow_fullscreen,
+                false,
+            ) {
+                self.settings.slideshow_fullscreen = !self.settings.slideshow_fullscreen;
+                changed = true;
+            }
+            let tip = format!(
+                "Shortcuts  —  Start/Stop: {}   |   Pause: {}   |   Exit: {}",
+                self.settings
+                    .shortcut(ShortcutAction::ToggleSlideshow)
+                    .display(),
+                self.settings
+                    .shortcut(ShortcutAction::PauseSlideshow)
+                    .display(),
+                self.settings
+                    .shortcut(ShortcutAction::ExitSlideshow)
+                    .display(),
+            );
+            let tip = self.fit_text_to_width(&tip, pw - 24.0, 12);
+            self.text(&tip, px + 12.0, y + 184.0, 12.0, self.palette.text_muted);
+            self.text(
+                "You can remap slideshow keys in the Keyboard tab.",
+                px + 12.0,
+                y + 206.0,
+                12.0,
+                self.palette.text_muted,
+            );
+        }
+
+        if self.settings_tab == SettingsTab::Shortcuts {
+            y = content_top;
+            draw_glass_panel(
+                Rect::new(px, y, pw, (panel.h - 136.0).max(120.0)),
+                card_r,
+                &self.palette,
+                true,
+            );
+            self.text(
+                "Keyboard shortcuts",
+                px + 12.0,
+                y + 22.0,
+                14.0,
+                self.palette.text_primary,
+            );
+            let instruction = self
+                .shortcut_message
+                .as_deref()
+                .unwrap_or("Select Change, press a key combo; Escape cancels. Scroll for more.");
+            let instruction_color = if self.shortcut_message.is_some() {
+                self.palette.accent_bright
+            } else {
+                self.palette.text_muted
+            };
+            let instruction = self.fit_text_to_width(instruction, pw - 24.0, 12);
+            self.text(&instruction, px + 12.0, y + 42.0, 12.0, instruction_color);
+
+            let row_top = y + 52.0;
+            let row_h = 25.0;
+            let row_gap = 2.0;
+            let row_stride = row_h + row_gap;
+            let change_w = 74.0_f32.min((pw * 0.25).max(56.0));
+            let binding_w = 130.0_f32.min((pw * 0.38).max(72.0));
+            let list_bottom = panel.y + panel.h - 54.0;
+            let view_h = (list_bottom - row_top).max(1.0);
+            let total_h = ShortcutAction::ALL.len() as f32 * row_stride;
+            let max_scroll = (total_h - view_h).max(0.0);
+            self.shortcut_scroll = self.shortcut_scroll.clamp(0.0, max_scroll);
+            let sb_reserve = if max_scroll > 0.0 { 10.0 } else { 0.0 };
+            if is_mouse_button_released(MouseButton::Left) {
+                self.shortcut_scrolling = false;
+            }
+            if !self.ui_blocked && !self.shortcut_scrolling && content_viewport.contains(m) {
+                self.shortcut_scroll = (self.shortcut_scroll - self.scroll_delta() * row_stride)
+                    .clamp(0.0, max_scroll);
+            }
+            let shortcut_track = if max_scroll > 0.0 {
+                Some(Rect::new(px + pw - 9.0, row_top, 5.0, view_h))
+            } else {
+                None
+            };
+            if let Some(track) = shortcut_track {
+                let thumb_h = (view_h * (view_h / total_h)).clamp(24.0, view_h);
+                let thumb_travel = (view_h - thumb_h).max(1.0);
+                let thumb_y = track.y + self.shortcut_scroll / max_scroll * thumb_travel;
+                let thumb = Rect::new(track.x, thumb_y, track.w, thumb_h);
+                let track_hit = Rect::new(track.x - 7.0, track.y, 18.0, track.h);
+                if !self.ui_blocked
+                    && is_mouse_button_pressed(MouseButton::Left)
+                    && track_hit.contains(m)
+                {
+                    self.shortcut_scrolling = true;
+                    self.shortcut_scroll_drag_offset = if thumb.contains(m) {
+                        m.y - thumb.y
+                    } else {
+                        thumb_h * 0.5
+                    };
+                }
+                if self.shortcut_scrolling && is_mouse_button_down(MouseButton::Left) {
+                    let fraction = ((m.y - track.y - self.shortcut_scroll_drag_offset)
+                        / thumb_travel)
+                        .clamp(0.0, 1.0);
+                    self.shortcut_scroll = fraction * max_scroll;
+                }
+                if self.shortcut_scrolling {
+                    self.ui_blocked = true;
+                }
+            }
+            for (index, action) in ShortcutAction::ALL.into_iter().enumerate() {
+                let row_y = row_top + index as f32 * row_stride - self.shortcut_scroll;
+                if row_y < row_top || row_y + row_h > list_bottom {
+                    continue;
+                }
+                let action_label = self.fit_text_to_width(
+                    action.label(),
+                    (pw - binding_w - 38.0 - sb_reserve).max(0.0),
+                    12,
+                );
+                self.text(
+                    &action_label,
+                    px + 12.0,
+                    row_y + 17.0,
+                    12.0,
+                    self.palette.text_primary,
+                );
+
+                let change_rect = Rect::new(
+                    px + pw - change_w - 12.0 - sb_reserve,
+                    row_y,
+                    change_w,
+                    row_h,
+                );
+                let binding_label = self.settings.shortcut(action).display();
+                let binding_color = if self.shortcut_capture == Some(action) {
+                    self.palette.accent_bright
+                } else {
+                    self.palette.text_muted
+                };
+                let binding_width =
+                    measure_text(&binding_label, self.ui_font.as_ref(), 12, 1.0).width;
+                let binding_right = change_rect.x - 8.0;
+                self.text(
+                    &binding_label,
+                    (binding_right - binding_width).max(px + 12.0),
+                    row_y + 17.0,
+                    12.0,
+                    binding_color,
+                );
+                if self.button(
+                    change_rect,
+                    if self.shortcut_capture == Some(action) {
+                        "Listening"
+                    } else {
+                        "Change"
+                    },
+                    self.shortcut_capture == Some(action),
+                    false,
+                ) {
+                    self.shortcut_capture = Some(action);
+                    self.shortcut_message = None;
+                    self.accent_hex_focused = false;
+                }
+            }
+            if let Some(track) = shortcut_track {
+                draw_rounded_rect(track, 2.5, Color::from_rgba(255, 255, 255, 22));
+                let thumb_h = (view_h * (view_h / total_h)).clamp(24.0, view_h);
+                let thumb_y = track.y + (self.shortcut_scroll / max_scroll) * (view_h - thumb_h);
+                let thumb = Rect::new(track.x, thumb_y, track.w, thumb_h);
+                draw_rounded_rect(
+                    thumb,
+                    2.5,
+                    if self.shortcut_scrolling
+                        || Rect::new(track.x - 7.0, track.y, 18.0, track.h).contains(m)
+                    {
+                        self.palette.accent_bright
+                    } else {
+                        Color::from_rgba(255, 255, 255, 95)
+                    },
+                );
+            }
+        }
+
+        unsafe {
+            get_internal_gl().quad_gl.scissor(None);
+        }
+        self.ui_blocked = previous_content_blocked;
+        let settings_thumb_h = if max_settings_scroll > 0.0 {
+            ((content_viewport.h / content_height) * content_viewport.h)
+                .max(24.0)
+                .min(content_viewport.h)
+        } else {
+            content_viewport.h
+        };
+        let settings_thumb_travel = (content_viewport.h - settings_thumb_h).max(0.0);
+        let settings_thumb_y = content_top
+            + if max_settings_scroll > 0.0 {
+                self.settings_scroll / max_settings_scroll * settings_thumb_travel
+            } else {
+                0.0
+            };
+        if max_settings_scroll > 0.0 {
+            draw_rounded_rect(settings_track, 2.5, self.palette.track_bg);
+            draw_rounded_rect(
+                Rect::new(
+                    settings_track.x,
+                    settings_thumb_y,
+                    settings_track.w,
+                    settings_thumb_h,
+                ),
+                2.5,
+                if settings_track_hit.contains(m) || self.settings_scrolling {
+                    self.palette.accent_bright
+                } else {
+                    self.palette.text_muted
+                },
+            );
+        }
+
+        if self.button(
+            Rect::new(px, panel.y + panel.h - 40.0, 196.0, 28.0),
+            "Reset Settings to Default",
+            false,
+            false,
+        ) {
+            self.settings = AppSettings::default();
+            self.accent_hex_input = self.settings.accent_hex.clone();
+            self.brush_radius = self.settings.default_brush_size;
+            self.blur_radius = self.settings.default_blur_radius;
+            self.shortcut_capture = None;
+            self.shortcut_message = None;
+            changed = true;
+            self.set_toast("Settings reset to default");
+        }
+        if self.settings_tab == SettingsTab::Shortcuts
+            && self.button(
+                Rect::new(px + 206.0, panel.y + panel.h - 40.0, 148.0, 28.0),
+                "Reset Shortcuts",
+                false,
+                false,
+            )
+        {
+            self.settings.reset_shortcuts();
+            self.shortcut_capture = None;
+            self.shortcut_message = Some("All shortcuts restored to defaults".to_string());
+            changed = true;
+        }
+
+        if changed {
+            self.palette = GlassPalette::from_settings(&self.settings);
+            self.settings.save();
+        }
+    }
+
+    pub(super) fn draw_ai_setup_dialog(&mut self) {
+        let sw = screen_width();
+        let sh = screen_height();
+        draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(0, 0, 0, 160));
+
+        let dw = 480.0_f32.min((sw - 24.0).max(0.0));
+        let dh = 220.0_f32.min((sh - 24.0).max(0.0));
+        let card = Rect::new((sw - dw) * 0.5, (sh - dh) * 0.5, dw, dh);
+        draw_glass_panel(
+            card,
+            self.settings.corner_radius * 1.3,
+            &self.palette,
+            false,
+        );
+
+        // Title
+        self.text(
+            "AI Environment Not Found",
+            card.x + 22.0,
+            card.y + 34.0,
+            17.0,
+            self.palette.text_primary,
+        );
+
+        // Instructions
+        #[cfg(target_os = "windows")]
+        let cmd = "python setup_ai_venv.py";
+        #[cfg(not(target_os = "windows"))]
+        let cmd = "python3 setup_ai_venv.py";
+
+        let lines = [
+            "AI features (background removal, erase, smart select) require a",
+            "one-time Python setup. Run the command below in a terminal:",
+        ];
+        let mut ly = card.y + 62.0;
+        for line in &lines {
+            let fitted = self.fit_text_to_width(line, (dw - 44.0).max(0.0), 12);
+            self.text(&fitted, card.x + 22.0, ly, 12.0, self.palette.text_muted);
+            ly += 17.0;
+        }
+
+        // Command box
+        let cmd_box = Rect::new(card.x + 22.0, ly + 4.0, dw - 44.0, 28.0);
+        draw_rounded_rect(cmd_box, 6.0, Color::from_rgba(0, 0, 0, 80));
+        draw_rounded_rect_lines(cmd_box, 6.0, 1.0, Color::from_rgba(255, 255, 255, 40));
+        self.text(
+            cmd,
+            cmd_box.x + 10.0,
+            cmd_box.y + 18.0,
+            12.0,
+            self.palette.accent_bright,
+        );
+
+        // Buttons
+        let by = card.y + dh - 44.0;
+        let bw = ((dw - 60.0) * 0.5).max(0.0);
+        if self.button(
+            Rect::new(card.x + 16.0, by, bw, 30.0),
+            "Copy Command",
+            false,
+            false,
+        ) {
+            let _ = copy_text_to_clipboard(cmd);
+        }
+        if self.button(
+            Rect::new(card.x + 28.0 + bw, by, bw, 30.0),
+            "Close",
+            false,
+            true,
+        ) {
+            self.show_ai_setup = false;
+        }
+    }
+
+    pub(super) fn draw_quit_confirm_dialog(&mut self) {
+        let sw = screen_width();
+        let sh = screen_height();
+        draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(0, 0, 0, 145));
+
+        let dw = 420.0_f32.min((sw - 24.0).max(0.0));
+        let dh = 166.0_f32.min((sh - 24.0).max(0.0));
+        let card = Rect::new((sw - dw) * 0.5, (sh - dh) * 0.5, dw, dh);
+        draw_glass_panel(
+            card,
+            self.settings.corner_radius * 1.3,
+            &self.palette,
+            false,
+        );
+
+        self.text(
+            "Unsaved Changes",
+            card.x + 22.0,
+            card.y + 34.0,
+            18.0,
+            self.palette.text_primary,
+        );
+        let msg = if !self.batch_bg_cache.is_empty() && !self.single_dirty {
+            "You have unexported Batch AI BG changes. Export before closing?"
+        } else {
+            "You have unsaved edits. Do you want to save before closing?"
+        };
+        let msg = self.fit_text_to_width(msg, (dw - 44.0).max(0.0), 13);
+        self.text(
+            &msg,
+            card.x + 22.0,
+            card.y + 66.0,
+            13.0,
+            self.palette.text_muted,
+        );
+
+        let by = card.y + dh - 48.0;
+        let save_lbl = if !self.batch_bg_cache.is_empty() && !self.single_dirty && dw < 340.0 {
+            "Export"
+        } else if !self.batch_bg_cache.is_empty() && !self.single_dirty {
+            "Export Batch"
+        } else {
+            "Save & Exit"
+        };
+        let button_w = ((dw - 56.0) / 3.0).max(0.0);
+        if self.button(
+            Rect::new(card.x + 16.0, by, button_w, 32.0),
+            save_lbl,
+            false,
+            true,
+        ) {
+            if !self.batch_bg_cache.is_empty() && !self.single_dirty {
+                self.show_quit_confirm = false;
+                self.mode = EditorMode::Batch;
+                self.start_batch_export();
+            } else if self.save_photo() {
+                std::process::exit(0);
+            }
+        }
+        if self.button(
+            Rect::new(card.x + 24.0 + button_w, by, button_w, 32.0),
+            "Don't Save",
+            false,
+            false,
+        ) {
+            std::process::exit(0);
+        }
+        if self.button(
+            Rect::new(card.x + 32.0 + button_w * 2.0, by, button_w, 32.0),
+            "Cancel",
+            false,
+            false,
+        ) {
+            self.show_quit_confirm = false;
+            self.quit_handled = true;
+        }
+    }
+
+    pub(super) fn draw_photo_change_dialog(&mut self) {
+        if self.pending_photo_action.is_none() {
+            return;
+        }
+
+        draw_rectangle(
+            0.0,
+            0.0,
+            screen_width(),
+            screen_height(),
+            Color::from_rgba(0, 0, 0, 150),
+        );
+        let width = 390.0_f32.min((screen_width() - 24.0).max(0.0));
+        let height = 166.0_f32.min((screen_height() - 24.0).max(0.0));
+        let card = Rect::new(
+            (screen_width() - width) * 0.5,
+            (screen_height() - height) * 0.5,
+            width,
+            height,
+        );
+        draw_glass_panel(
+            card,
+            self.settings.corner_radius * 1.3,
+            &self.palette,
+            false,
+        );
+        self.text(
+            "Unsaved Changes",
+            card.x + 22.0,
+            card.y + 34.0,
+            18.0,
+            self.palette.text_primary,
+        );
+        self.text(
+            "Your photo has not been saved. Save now?",
+            card.x + 22.0,
+            card.y + 66.0,
+            13.0,
+            self.palette.text_muted,
+        );
+
+        let button_y = card.y + height - 48.0;
+        let button_width = ((width - 56.0) / 3.0).max(0.0);
+        if self.button(
+            Rect::new(card.x + 16.0, button_y, button_width, 32.0),
+            "Yes",
+            false,
+            true,
+        ) {
+            self.resolve_photo_change(true);
+        }
+        if self.button(
+            Rect::new(card.x + 24.0 + button_width, button_y, button_width, 32.0),
+            "No",
+            false,
+            false,
+        ) {
+            self.resolve_photo_change(false);
+        }
+        if self.button(
+            Rect::new(
+                card.x + 32.0 + button_width * 2.0,
+                button_y,
+                button_width,
+                32.0,
+            ),
+            "Cancel",
+            false,
+            false,
+        ) {
+            self.pending_photo_action = None;
+        }
+    }
+}
