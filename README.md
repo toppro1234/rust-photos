@@ -10,9 +10,9 @@ A desktop photo viewer and editor for Windows and Linux. The core app is written
 ```
 The Python setup is only needed for AI features:
 ```powershell
-python .\setup_ai_venv.py --torch-profile cu128
+python .\setup_ai_venv.py
 ```
-Use `--torch-profile cpu` instead if you do not need NVIDIA GPU acceleration.
+This installs the CUDA 12.8 build by default. Use `--torch-profile cpu` if you do not need NVIDIA GPU acceleration.
 
 ### Linux
 ```bash

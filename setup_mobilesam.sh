@@ -33,8 +33,9 @@ echo "   ✓ Activated .venv-linux"
 
 # Install PyTorch
 echo ""
-echo "2. Installing PyTorch with CUDA 12.1..."
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121 --quiet
+echo "2. Installing PyTorch with CUDA 12.8..."
+pip install torch==2.11.0+cu128 torchvision==0.26.0+cu128 \
+    --index-url https://download.pytorch.org/whl/cu128 --quiet
 echo "   ✓ PyTorch installed"
 
 # Install MobileSAM

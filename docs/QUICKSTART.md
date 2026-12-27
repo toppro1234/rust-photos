@@ -6,7 +6,7 @@ Get started with Rust Photos in 5 minutes.
 
 ### Windows
 1. Download `rust-photos-windows.exe`
-2. To use AI tools with NVIDIA GPU acceleration, run `python setup_ai_venv.py --torch-profile cu128`.
+2. To use AI tools with NVIDIA GPU acceleration, run `python setup_ai_venv.py` (CUDA 12.8 is the default; use `--torch-profile cpu` for CPU-only).
 3. Run `rust-photos-windows.exe`.
 
 ### Linux
@@ -109,9 +109,9 @@ Get started with Rust Photos in 5 minutes.
 ## 🐛 Quick Troubleshooting
 
 **AI features not working?**
-- Windows: run `python setup_ai_venv.py --torch-profile cu128`
+- Windows: run `python setup_ai_venv.py` (CUDA 12.8 by default; use `--torch-profile cpu` for CPU-only)
 - Linux: run `./setup_mobilesam.sh`
-- Check Python installed: `python --version` (need 3.9+)
+- Check Python installed: `python --version` (need 3.11+)
 
 **Smart Select too slow?**
 - Use GPU if available

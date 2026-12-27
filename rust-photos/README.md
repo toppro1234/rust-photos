@@ -6,7 +6,7 @@
 - **File**: `rust-photos-windows.exe`
 - **Size**: 11.86 MB
 - **Platform**: Windows 10/11 (64-bit)
-- **GPU Support**: NVIDIA RTX 3050 with CUDA 12.1
+- **GPU Support**: NVIDIA GPUs via the CUDA 12.8 PyTorch profile
 - **Build Date**: 2026-12-22
 
 ### Linux
