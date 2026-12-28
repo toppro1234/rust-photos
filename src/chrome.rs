@@ -768,6 +768,18 @@ impl PhotosApp {
                 self.batch_preview_src = None;
                 self.batch_preview_tex = None;
             }
+            lx += step;
+            if self.icon_btn(Rect::new(lx, 17.0, bw, bh), false, false, "Revert batch edits", Some(ShortcutAction::RevertOriginal), |cx, cy, c| draw_rotate_icon(cx, cy, 15.0, false, c)) {
+                self.revert_batch_edits();
+            }
+            lx += step;
+            if self.icon_btn(Rect::new(lx, 17.0, bw, bh), false, false, "Undo", Some(ShortcutAction::Undo), |cx, cy, c| draw_undo_redo_icon(cx, cy, 15.0, false, c)) {
+                self.undo_batch_edit();
+            }
+            lx += step;
+            if self.icon_btn(Rect::new(lx, 17.0, bw, bh), false, false, "Redo", Some(ShortcutAction::Redo), |cx, cy, c| draw_undo_redo_icon(cx, cy, 15.0, true, c)) {
+                self.redo_batch_edit();
+            }
             let title = format!("Batch Edit  ({} photos)", self.batch_files.len());
             draw_centered_title(self, &title, lx + step + 8.0, sw - 98.0);
 
@@ -1424,10 +1436,36 @@ impl PhotosApp {
             .and_then(|s| s.to_str())
             .map(|s| s.to_uppercase())
             .unwrap_or_else(|| "IMG".into());
+        let file_size_str = self.current_path.as_ref().and_then(|p| {
+            thread_local! {
+                static CACHE: std::cell::RefCell<Option<(PathBuf, u64)>> =
+                    const { std::cell::RefCell::new(None) };
+            }
+            let bytes = CACHE.with(|c| {
+                let mut borrow = c.borrow_mut();
+                if let Some((ref cached_p, sz)) = *borrow {
+                    if cached_p == p {
+                        return Some(sz);
+                    }
+                }
+                let sz = std::fs::metadata(p).ok().map(|m| m.len())?;
+                *borrow = Some((p.clone(), sz));
+                Some(sz)
+            })?;
+            Some(if bytes >= 1024 * 1024 * 1024 {
+                format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+            } else if bytes >= 1024 * 1024 {
+                format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+            } else if bytes >= 1024 {
+                format!("{:.1} KB", bytes as f64 / 1024.0)
+            } else {
+                format!("{} B", bytes)
+            })
+        });
         let info = {
             let orig_w = self.base_img.width();
             let orig_h = self.base_img.height();
-            if self.mode == EditorMode::Viewer
+            let dims = if self.mode == EditorMode::Viewer
                 && self.settings.realtime_upscale_enabled
                 && self.settings.realtime_upscale_factor > 1.0
             {
@@ -1435,11 +1473,16 @@ impl PhotosApp {
                 let upscaled_w = (orig_w as f32 * factor) as u32;
                 let upscaled_h = (orig_h as f32 * factor) as u32;
                 format!(
-                    "{}  |  {} x {}  →  {} x {} ({:.1}x)",
-                    ext, orig_w, orig_h, upscaled_w, upscaled_h, factor
+                    "{} x {}  →  {} x {} ({:.1}x)",
+                    orig_w, orig_h, upscaled_w, upscaled_h, factor
                 )
             } else {
-                format!("{}  |  {} x {}", ext, orig_w, orig_h)
+                format!("{} x {}", orig_w, orig_h)
+            };
+            if let Some(sz) = file_size_str {
+                format!("{}  |  {}  |  {}", ext, dims, sz)
+            } else {
+                format!("{}  |  {}", ext, dims)
             }
         };
         // Bottom-left Grid (#) and Canvas Background toggle buttons (PhotoScape X style)
@@ -1689,13 +1732,24 @@ impl PhotosApp {
             ShortcutAction::ToggleCanvasBackground,
         );
 
-        // Responsive width: allow more space for upscaled dimensions
+        // Responsive width: keep clear of Strip/OCR cluster on the right
+        let compact_bar = sw >= 800.0 && sw < 1000.0;
+        let ocr_x = if compact_bar {
+            414.0
+        } else {
+            (sw * 0.5 - 25.0).max(460.0)
+        };
+        let strip_x = if compact_bar {
+            348.0
+        } else {
+            ocr_x - 68.0
+        };
         let info_max = if sw < 660.0 {
             (sw - 404.0).max(0.0)
-        } else if sw < 1000.0 {
-            (sw - 720.0).max(180.0) // Dynamic width for medium screens
+        } else if sw < 800.0 {
+            (sw - 420.0).max(160.0)
         } else {
-            300.0 // Full width for large screens
+            (strip_x - 96.0).clamp(160.0, 420.0)
         };
         let info = self.fit_text_to_width(&info, info_max, 13);
         self.text(&info, 84.0, by + 24.0, 13.0, self.palette.text_muted);
@@ -1866,8 +1920,7 @@ impl PhotosApp {
             }
 
             if sw >= 800.0 {
-                let compact_controls = sw >= 800.0 && sw < 1000.0;
-                let strip_rect = Rect::new(336.0, by + 7.0, 62.0, 24.0);
+                let strip_rect = Rect::new(strip_x, by + 7.0, 62.0, 24.0);
                 if self.button(strip_rect, "Strip", self.show_filmstrip, false) {
                     self.show_filmstrip = !self.show_filmstrip;
                 }
@@ -1877,11 +1930,6 @@ impl PhotosApp {
                     ShortcutAction::ToggleFilmstrip,
                 );
 
-                let ocr_x = if compact_controls {
-                    402.0
-                } else {
-                    (sw * 0.5 - 25.0).max(410.0)
-                };
                 let ocr_rect = Rect::new(ocr_x, by + 7.0, 50.0, 24.0);
                 if self.button(ocr_rect, "OCR", self.ocr_panel_open, false) {
                     if !self.ocr_busy && self.ocr_rx.is_none() {

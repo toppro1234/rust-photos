@@ -2360,6 +2360,36 @@ enum BatchOverwriteMode {
     Overwrite,
 }
 
+#[derive(Clone, PartialEq)]
+struct BatchStateSnapshot {
+    adj: Adjustments,
+    transform: TransformSettings,
+    transform_text: String,
+    wm_enabled: bool,
+    wm_text: String,
+    wm_position: WatermarkPosition,
+    wm_opacity: f32,
+    wm_scale: f32,
+    wm_color: [u8; 4],
+    wm_pattern: FillPattern,
+    wm_pattern_color: [u8; 4],
+    wm_pattern_scale: f32,
+    rot: u8,
+    flip_h: bool,
+    flip_v: bool,
+    resize_scale: f32,
+    resize_max_dim: Option<u32>,
+    bg_op: BatchBgOp,
+    blur_radius: f32,
+    crop_top: f32,
+    crop_bottom: f32,
+    crop_left: f32,
+    crop_right: f32,
+    crop_lock: bool,
+    crop_round: f32,
+    crop_circle: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BatchBgOp {
     None,
@@ -2913,6 +2943,9 @@ struct PhotosApp {
     batch_crop_round: f32,
     batch_crop_circle: bool,
     batch_preview_orig_size: (u32, u32),
+    batch_undo_stack: Vec<BatchStateSnapshot>,
+    batch_redo_stack: Vec<BatchStateSnapshot>,
+    batch_last_snapshot: Option<BatchStateSnapshot>,
     single_dirty: bool,
     show_settings: bool,
     settings_tab: SettingsTab,
@@ -3411,6 +3444,9 @@ impl PhotosApp {
             batch_crop_round: 0.0,
             batch_crop_circle: false,
             batch_preview_orig_size: (0, 0),
+            batch_undo_stack: Vec::new(),
+            batch_redo_stack: Vec::new(),
+            batch_last_snapshot: None,
             single_dirty: false,
             show_settings: false,
             settings_tab: SettingsTab::Appearance,
@@ -4550,6 +4586,146 @@ impl PhotosApp {
         self.single_dirty = true;
     }
 
+    fn batch_snapshot(&self) -> BatchStateSnapshot {
+        BatchStateSnapshot {
+            adj: self.batch_adj,
+            transform: self.batch_transform_settings,
+            transform_text: self.batch_transform_text.clone(),
+            wm_enabled: self.batch_wm_enabled,
+            wm_text: self.batch_wm_text.clone(),
+            wm_position: self.batch_wm_position,
+            wm_opacity: self.batch_wm_opacity,
+            wm_scale: self.batch_wm_scale,
+            wm_color: self.batch_wm_color,
+            wm_pattern: self.batch_wm_pattern,
+            wm_pattern_color: self.batch_wm_pattern_color,
+            wm_pattern_scale: self.batch_wm_pattern_scale,
+            rot: self.batch_rot,
+            flip_h: self.batch_flip_h,
+            flip_v: self.batch_flip_v,
+            resize_scale: self.batch_resize_scale,
+            resize_max_dim: self.batch_resize_max_dim,
+            bg_op: self.batch_bg_op,
+            blur_radius: self.batch_blur_radius,
+            crop_top: self.batch_crop_top,
+            crop_bottom: self.batch_crop_bottom,
+            crop_left: self.batch_crop_left,
+            crop_right: self.batch_crop_right,
+            crop_lock: self.batch_crop_lock,
+            crop_round: self.batch_crop_round,
+            crop_circle: self.batch_crop_circle,
+        }
+    }
+
+    fn apply_batch_snapshot(&mut self, s: BatchStateSnapshot) {
+        self.batch_adj = s.adj;
+        self.batch_transform_settings = s.transform;
+        self.batch_transform_text = s.transform_text.clone();
+        self.batch_wm_enabled = s.wm_enabled;
+        self.batch_wm_text = s.wm_text.clone();
+        self.batch_wm_position = s.wm_position;
+        self.batch_wm_opacity = s.wm_opacity;
+        self.batch_wm_scale = s.wm_scale;
+        self.batch_wm_color = s.wm_color;
+        self.batch_wm_pattern = s.wm_pattern;
+        self.batch_wm_pattern_color = s.wm_pattern_color;
+        self.batch_wm_pattern_scale = s.wm_pattern_scale;
+        self.batch_rot = s.rot;
+        self.batch_flip_h = s.flip_h;
+        self.batch_flip_v = s.flip_v;
+        self.batch_resize_scale = s.resize_scale;
+        self.batch_resize_max_dim = s.resize_max_dim;
+        self.batch_bg_op = s.bg_op;
+        self.batch_blur_radius = s.blur_radius;
+        self.batch_crop_top = s.crop_top;
+        self.batch_crop_bottom = s.crop_bottom;
+        self.batch_crop_left = s.crop_left;
+        self.batch_crop_right = s.crop_right;
+        self.batch_crop_lock = s.crop_lock;
+        self.batch_crop_round = s.crop_round;
+        self.batch_crop_circle = s.crop_circle;
+        self.batch_last_snapshot = Some(s);
+        self.refresh_batch_preview();
+    }
+
+    fn sync_batch_history(&mut self) {
+        if self.mode != EditorMode::Batch || is_mouse_button_down(MouseButton::Left) {
+            return;
+        }
+        let cur = self.batch_snapshot();
+        match self.batch_last_snapshot.as_ref() {
+            None => self.batch_last_snapshot = Some(cur),
+            Some(prev) if *prev != cur => {
+                let prev = prev.clone();
+                self.batch_undo_stack.push(prev);
+                let max_steps = self.settings.undo_limit.max(15);
+                if self.batch_undo_stack.len() > max_steps {
+                    self.batch_undo_stack.remove(0);
+                }
+                self.batch_redo_stack.clear();
+                self.batch_last_snapshot = Some(cur);
+            }
+            Some(_) => {}
+        }
+    }
+
+    fn undo_batch_edit(&mut self) {
+        if let Some(prev) = self.batch_undo_stack.pop() {
+            let cur = self.batch_snapshot();
+            self.batch_redo_stack.push(cur);
+            self.apply_batch_snapshot(prev);
+            self.set_toast("Undid batch edit");
+        }
+    }
+
+    fn redo_batch_edit(&mut self) {
+        if let Some(next) = self.batch_redo_stack.pop() {
+            let cur = self.batch_snapshot();
+            self.batch_undo_stack.push(cur);
+            self.apply_batch_snapshot(next);
+            self.set_toast("Redid batch edit");
+        }
+    }
+
+    fn revert_batch_edits(&mut self) {
+        let cur = self.batch_snapshot();
+        let default = BatchStateSnapshot {
+            adj: Adjustments::default(),
+            transform: TransformSettings::default(),
+            transform_text: String::new(),
+            wm_enabled: false,
+            wm_text: String::new(),
+            wm_position: WatermarkPosition::BottomRight,
+            wm_opacity: 0.7,
+            wm_scale: 1.0,
+            wm_color: [255, 255, 255, 255],
+            wm_pattern: FillPattern::Solid,
+            wm_pattern_color: [0, 0, 0, 255],
+            wm_pattern_scale: 1.0,
+            rot: 0,
+            flip_h: false,
+            flip_v: false,
+            resize_scale: 1.0,
+            resize_max_dim: None,
+            bg_op: BatchBgOp::None,
+            blur_radius: self.settings.default_blur_radius,
+            crop_top: 0.0,
+            crop_bottom: 0.0,
+            crop_left: 0.0,
+            crop_right: 0.0,
+            crop_lock: false,
+            crop_round: 0.0,
+            crop_circle: false,
+        };
+        if cur != default || !self.batch_bg_cache.is_empty() {
+            self.batch_undo_stack.push(cur);
+            self.batch_redo_stack.clear();
+            Arc::make_mut(&mut self.batch_bg_cache).clear();
+            self.apply_batch_snapshot(default);
+            self.set_toast("Reverted batch edits");
+        }
+    }
+
     fn revert_to_original(&mut self) {
         if self.mode == EditorMode::Single && !self.edit_has_image {
             return;
@@ -5199,7 +5375,7 @@ impl PhotosApp {
             .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "jpg" | "jpeg"))
             .unwrap_or(false);
         if is_jpeg {
-            let Some(quality) = jpeg_options_dialog(img.width(), img.height()) else {
+            let Some(quality) = jpeg_options_dialog(&img) else {
                 return Ok(false);
             };
             save_any_image_with_quality(img, path, quality)?;
@@ -8014,6 +8190,7 @@ impl PhotosApp {
         }
 
         if self.mode == EditorMode::Batch {
+            self.sync_batch_history();
             self.ui_blocked = self.show_settings
                 || self.show_quit_confirm
                 || self.show_ai_setup
@@ -8137,17 +8314,24 @@ impl PhotosApp {
                 } else {
                     self.save_photo();
                 }
-            } else if self.shortcut_pressed(ShortcutAction::Undo) && self.mode == EditorMode::Single
-            {
-                self.undo_photo_edit();
-            } else if self.shortcut_pressed(ShortcutAction::Redo) && self.mode == EditorMode::Single
-            {
-                self.redo_photo_edit();
-            } else if self.shortcut_pressed(ShortcutAction::RevertOriginal)
-                && self.mode == EditorMode::Single
-                && self.edit_has_image
-            {
-                self.revert_to_original();
+            } else if self.shortcut_pressed(ShortcutAction::Undo) {
+                if self.mode == EditorMode::Single {
+                    self.undo_photo_edit();
+                } else if self.mode == EditorMode::Batch {
+                    self.undo_batch_edit();
+                }
+            } else if self.shortcut_pressed(ShortcutAction::Redo) {
+                if self.mode == EditorMode::Single {
+                    self.redo_photo_edit();
+                } else if self.mode == EditorMode::Batch {
+                    self.redo_batch_edit();
+                }
+            } else if self.shortcut_pressed(ShortcutAction::RevertOriginal) {
+                if self.mode == EditorMode::Single && self.edit_has_image {
+                    self.revert_to_original();
+                } else if self.mode == EditorMode::Batch {
+                    self.revert_batch_edits();
+                }
             } else if self.shortcut_pressed(ShortcutAction::RunOcr)
                 && self.mode == EditorMode::Viewer
             {

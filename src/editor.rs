@@ -21,7 +21,7 @@ impl LocalEffect {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct AdvancedAdjustments {
     pub auto_color: bool,
     pub auto_levels: bool,
@@ -140,7 +140,7 @@ impl Default for AdvancedAdjustments {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Adjustments {
     pub brightness: f32, // -1.0 .. 1.0
     pub exposure: f32,   // -1.0 .. 1.0

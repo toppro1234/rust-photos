@@ -1765,34 +1765,33 @@ pub fn draw_folder_open_icon(cx: f32, cy: f32, size: f32, color: Color) {
 }
 
 pub fn draw_undo_redo_icon(cx: f32, cy: f32, size: f32, redo: bool, color: Color) {
-    let dir = if redo { 1.0 } else { -1.0 };
-    let r = size * 0.38;
-    let t = 1.5;
-    // Curved arc
-    let segs = 12;
-    let start_a = -std::f32::consts::FRAC_PI_2;
-    let end_a = std::f32::consts::FRAC_PI_2 * 0.6;
-    let mut prev = vec2(
-        cx - dir * r * 0.25 + dir * r * start_a.cos(),
-        cy + r * 0.2 + r * start_a.sin(),
-    );
+    // Classic Word-style horizontal curved return arrow (↩ Undo / ↪ Redo)
+    let dir = if redo { -1.0 } else { 1.0 }; // 1.0 = Undo (tip left), -1.0 = Redo (tip right)
+    let r = size * 0.2;
+    let arc_cx = cx + dir * size * 0.16;
+    let arc_cy = cy + size * 0.04;
+    let top_y = arc_cy - r;
+    let bot_y = arc_cy + r;
+    let t = 1.6;
+
+    // Right (undo) or left (redo) semicircle connecting bottom bar to top bar
+    let segs = 10;
+    let mut prev = vec2(arc_cx, bot_y);
     for i in 1..=segs {
-        let f = i as f32 / segs as f32;
-        let a = start_a + (end_a - start_a) * f;
-        let p = vec2(
-            cx - dir * r * 0.25 + dir * r * a.cos(),
-            cy + r * 0.2 + r * a.sin(),
-        );
+        let a = std::f32::consts::FRAC_PI_2 - std::f32::consts::PI * (i as f32 / segs as f32);
+        let p = vec2(arc_cx + dir * r * a.cos(), arc_cy + r * a.sin());
         draw_line(prev.x, prev.y, p.x, p.y, t, color);
         prev = p;
     }
-    // Horizontal stem reaching arrow tip
-    let tip_x = cx + dir * size * 0.42;
-    let top_y = cy + r * 0.2 - r;
-    draw_line(cx - dir * r * 0.25, top_y, tip_x, top_y, t, color);
-    // Arrowhead
-    draw_line(tip_x, top_y, tip_x - dir * size * 0.2, top_y - size * 0.18, t, color);
-    draw_line(tip_x, top_y, tip_x - dir * size * 0.2, top_y + size * 0.18, t, color);
+    // Bottom horizontal tail (slightly shorter than top arrow)
+    draw_line(arc_cx, bot_y, cx - dir * size * 0.22, bot_y, t, color);
+    // Top horizontal shaft to arrowhead tip
+    let tip_x = cx - dir * size * 0.36;
+    draw_line(arc_cx, top_y, tip_x, top_y, t, color);
+    // Crisp arrowhead pointing left (undo) or right (redo)
+    let arm = size * 0.2;
+    draw_line(tip_x, top_y, tip_x + dir * arm, top_y - arm * 0.85, t, color);
+    draw_line(tip_x, top_y, tip_x + dir * arm, top_y + arm * 0.85, t, color);
 }
 
 pub fn draw_compare_icon(cx: f32, cy: f32, size: f32, color: Color) {

@@ -329,13 +329,45 @@ pub fn save_png_dialog(default_name: &str) -> Option<PathBuf> {
     }
 }
 
-pub fn jpeg_options_dialog(width: u32, height: u32) -> Option<u8> {
+pub fn jpeg_options_dialog(img: &image::RgbaImage) -> Option<u8> {
     #[cfg(target_os = "windows")]
     {
+        use image::codecs::jpeg::JpegEncoder;
+        use image::DynamicImage;
         use std::os::windows::process::CommandExt;
+
+        // Precompute real encoded JPEG byte sizes using the exact same encoder used for saving
+        let rgb = DynamicImage::ImageRgba8(img.clone()).to_rgb8();
+        let sample_qs: [u8; 14] = [10, 20, 30, 40, 50, 60, 70, 80, 85, 90, 92, 95, 98, 100];
+        let mut pairs = Vec::with_capacity(sample_qs.len());
+        let mut buf = Vec::with_capacity(rgb.as_raw().len() / 4);
+        for q in sample_qs {
+            buf.clear();
+            let mut enc = JpegEncoder::new_with_quality(&mut buf, q);
+            if enc.encode_image(&rgb).is_ok() {
+                pairs.push(format!("{}:{}", q, buf.len()));
+            }
+        }
+        let table_js = pairs.join(",");
+
         let script = format!(
             "Add-Type -AssemblyName System.Windows.Forms; \
              Add-Type -AssemblyName System.Drawing; \
+             $samples = @({}); \
+             function Estimate-Bytes([int]$q) {{ \
+                 $raw = @('{}' -split ',') | ForEach-Object {{ $p = $_ -split ':'; [PSCustomObject]@{{ q = [int]$p[0]; b = [double]$p[1] }} }}; \
+                 if ($raw.Count -eq 0) {{ return 0 }}; \
+                 for ($i = 0; $i -lt $raw.Count; $i++) {{ \
+                     if ($raw[$i].q -eq $q) {{ return $raw[$i].b }}; \
+                     if ($raw[$i].q -gt $q) {{ \
+                         if ($i -eq 0) {{ return $raw[0].b }}; \
+                         $a = $raw[$i - 1]; $c = $raw[$i]; \
+                         $t = ($q - $a.q) / [double]($c.q - $a.q); \
+                         return $a.b + ($c.b - $a.b) * $t; \
+                     }} \
+                 }} \
+                 return $raw[$raw.Count - 1].b; \
+             }}; \
              $form = New-Object System.Windows.Forms.Form; \
              $form.Text = 'JPEG Options'; \
              $form.ClientSize = New-Object System.Drawing.Size(440, 150); \
@@ -377,14 +409,15 @@ pub fn jpeg_options_dialog(width: u32, height: u32) -> Option<u8> {
              $form.Controls.Add($cancel); $form.CancelButton = $cancel; \
              $updateEstimate = {{ \
                  $valueLabel.Text = [string]$slider.Value; \
-                 $bytes = {0} * {1} * (0.05 + $slider.Value * 0.0025); \
-                 if ($bytes -ge 1000000) {{ $sizeLabel.Text = ('{{0:N1}} MB' -f ($bytes / 1000000)) }} \
-                 else {{ $sizeLabel.Text = ('{{0:N0}} KB' -f ($bytes / 1000)) }} \
+                 $bytes = Estimate-Bytes $slider.Value; \
+                 if ($bytes -ge 1048576) {{ $sizeLabel.Text = ('{{0:N1}} MB' -f ($bytes / 1048576)) }} \
+                 elseif ($bytes -ge 1024) {{ $sizeLabel.Text = ('{{0:N1}} KB' -f ($bytes / 1024)) }} \
+                 else {{ $sizeLabel.Text = ('{{0:N0}} B' -f $bytes) }} \
              }}; \
              $slider.add_ValueChanged($updateEstimate); \
              $updateEstimate.Invoke(); \
              if ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $slider.Value }}",
-            width, height
+            0, table_js
         );
         let out = std::process::Command::new("powershell")
             .args(["-NoProfile", "-STA", "-Command", &script])
@@ -404,7 +437,7 @@ pub fn jpeg_options_dialog(width: u32, height: u32) -> Option<u8> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (width, height);
+        let _ = img;
         Some(92)
     }
 }
