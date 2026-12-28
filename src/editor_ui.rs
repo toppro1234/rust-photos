@@ -299,53 +299,9 @@ impl PhotosApp {
         {
             let wheel = self.scroll_delta();
             if !over_ocr && wheel.abs() > 0.0 {
-                // Zoom to cursor like Windows Photos
-                let old_zoom = self.zoom;
-
-                // Don't allow zooming beyond 800%
-                if self.zoom >= 8.0 && wheel > 0.0 {
-                    // Already at max, lock at 800%
-                    self.zoom = 8.0;
-                } else {
+                if !(self.zoom >= 8.0 && wheel > 0.0) {
                     let factor = if wheel > 0.0 { 1.12 } else { 0.89 };
-                    self.zoom = (self.zoom * factor).clamp(0.1, 8.0);
-                    // Lock at exactly 800% when reaching max
-                    if self.zoom >= 7.9 {
-                        self.zoom = 8.0;
-                    }
-                }
-
-                // Adjust pan to zoom towards cursor position
-                if old_zoom != self.zoom {
-                    // Get canvas dimensions
-                    let left = canvas_rect.x;
-                    let top = canvas_rect.y;
-                    let cw = canvas_rect.w;
-                    let ch = canvas_rect.h;
-
-                    // Current image display size
-                    let iw = self.base_img.width() as f32;
-                    let ih = self.base_img.height() as f32;
-                    let old_dw = iw * old_zoom;
-                    let old_dh = ih * old_zoom;
-                    let new_dw = iw * self.zoom;
-                    let new_dh = ih * self.zoom;
-
-                    // Old image position
-                    let old_dx = left + cw * 0.5 + self.pan.x - old_dw * 0.5;
-                    let old_dy = top + ch * 0.5 + self.pan.y - old_dh * 0.5;
-
-                    // Mouse position relative to image
-                    let mx_rel = (m.x - old_dx) / old_zoom;
-                    let my_rel = (m.y - old_dy) / old_zoom;
-
-                    // New image position should place same pixel under cursor
-                    let new_dx = m.x - mx_rel * self.zoom;
-                    let new_dy = m.y - my_rel * self.zoom;
-
-                    // Calculate new pan
-                    self.pan.x = new_dx - left - cw * 0.5 + new_dw * 0.5;
-                    self.pan.y = new_dy - top - ch * 0.5 + new_dh * 0.5;
+                    self.apply_zoom(factor, m, canvas_rect);
                 }
             }
             if !over_ocr && is_mouse_button_pressed(MouseButton::Middle) {
@@ -957,7 +913,8 @@ impl PhotosApp {
                                         col,
                                         alpha,
                                     );
-                                    self.refresh_preview_texture();
+                                    // Fast path: proxy is already updated, skip full-res reprocess
+                                    self.refresh_preview_from_proxy();
                                     self.markup_last_pt = Some((ix, iy));
                                 }
                             }

@@ -679,8 +679,9 @@ impl PhotosApp {
             ) {
                 self.settings.realtime_upscale_sharpen = !self.settings.realtime_upscale_sharpen;
                 changed = true;
-                // Invalidate cache when sharpen changes
+                // Invalidate cache and refresh immediately when sharpen toggled
                 self.upscale_cache_key = None;
+                self.refresh_preview_texture();
             }
 
             // Sharpen amount slider (only show when sharpen is enabled)

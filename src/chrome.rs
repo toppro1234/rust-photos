@@ -2015,6 +2015,20 @@ impl PhotosApp {
             2.25,
             self.palette.track_bg,
         );
+
+        // Handle interaction first so thumb draws at the actual post-zoom position
+        let hit = Rect::new(bar_x - 6.0, bar_y - 10.0, bar_w + 12.0, 22.0);
+        let m = vec2(mouse_position().0, mouse_position().1);
+        if !self.ui_blocked && hit.contains(m) && is_mouse_button_down(MouseButton::Left) {
+            let nt = ((m.x - bar_x) / bar_w).clamp(0.0, 1.0);
+            let target_z = 0.1 + nt * 7.9;
+            let canvas_rect = self.canvas_view_rect();
+            let anchor = vec2(canvas_rect.x + canvas_rect.w * 0.5, canvas_rect.y + canvas_rect.h * 0.5);
+            self.apply_zoom(target_z / self.zoom.max(0.001), anchor, canvas_rect);
+            z = self.zoom; // read back actual zoom after clamp/snap
+        }
+
+        // Draw track fill and thumb using the current (post-interaction) zoom
         let t = ((z - 0.1) / 7.9).clamp(0.0, 1.0);
         if bar_w * t > 2.0 {
             draw_rounded_rect(
@@ -2031,13 +2045,6 @@ impl PhotosApp {
             1.2,
             self.palette.accent_border,
         );
-        let hit = Rect::new(bar_x - 6.0, bar_y - 10.0, bar_w + 12.0, 22.0);
-        let m = vec2(mouse_position().0, mouse_position().1);
-        if !self.ui_blocked && hit.contains(m) && is_mouse_button_down(MouseButton::Left) {
-            let nt = ((m.x - bar_x) / bar_w).clamp(0.0, 1.0);
-            z = 0.1 + nt * 7.9;
-            self.zoom = z;
-        }
     }
 
 }

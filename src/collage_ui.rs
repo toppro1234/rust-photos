@@ -436,7 +436,7 @@ impl PhotosApp {
         let total_w = self.collage_files.len() as f32 * (thumb_s + gap);
         let max_scroll = (total_w - list_w).max(0.0);
         if !self.ui_blocked && strip.contains(m) {
-            let wy = mouse_wheel().1;
+            let wy = self.scroll_delta();
             if wy.abs() > 0.01 && !draw_rect.contains(m) {
                 self.collage_queue_scroll =
                     (self.collage_queue_scroll - wy * 60.0).clamp(0.0, max_scroll);

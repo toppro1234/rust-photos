@@ -700,8 +700,8 @@ pub fn run_img_op_sync(
     cmd_name: &str,
     extra_args: &[String],
 ) -> Result<RgbaImage, String> {
-    let tmp_in = std::env::temp_dir().join("rust_photos_batch_in.png");
-    let tmp_out = std::env::temp_dir().join("rust_photos_batch_out.png");
+    let tmp_in  = unique_temp_png("rust_photos_batch_in");
+    let tmp_out = unique_temp_png("rust_photos_batch_out");
     img.save(&tmp_in).map_err(|e| e.to_string())?;
     let script = find_worker_script();
     let s_str = script.to_string_lossy().into_owned();
@@ -711,10 +711,16 @@ pub fn run_img_op_sync(
     for ex in extra_args {
         args.push(ex.as_str());
     }
-    run_python(&args)?;
-    image::open(&tmp_out)
-        .map(|i| i.to_rgba8())
-        .map_err(|e| e.to_string())
+    let result = run_python(&args)
+        .and_then(|_| {
+            image::open(&tmp_out)
+                .map(|i| i.to_rgba8())
+                .map_err(|e| e.to_string())
+        });
+    // Clean up temp files regardless of success/failure
+    let _ = std::fs::remove_file(&tmp_in);
+    let _ = std::fs::remove_file(&tmp_out);
+    result
 }
 
 pub fn read_exif_summary(path: &std::path::Path) -> Vec<(String, String)> {
@@ -746,8 +752,9 @@ pub fn spawn_batch_bg(
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let total = files.len();
-        let manifest = std::env::temp_dir().join("rust_photos_batch_manifest.txt");
-        let out_dir = std::env::temp_dir().join("rust_photos_batch_tmp");
+        let pid = std::process::id();
+        let manifest = std::env::temp_dir().join(format!("rust_photos_batch_manifest_{}.txt", pid));
+        let out_dir  = std::env::temp_dir().join(format!("rust_photos_batch_tmp_{}", pid));
         let _ = std::fs::remove_dir_all(&out_dir);
         let _ = std::fs::create_dir_all(&out_dir);
 
@@ -821,6 +828,7 @@ pub fn spawn_batch_bg(
         }
         let _ = child.wait();
         let _ = std::fs::remove_dir_all(&out_dir);
+        let _ = std::fs::remove_file(&manifest);
         let _ = tx.send(BatchAiEvent::Done(ok_cnt, total));
     });
     rx

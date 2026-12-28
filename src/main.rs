@@ -15,7 +15,6 @@ mod editor;
 mod chrome;
 mod editor_ui;
 mod library;
-mod object_removal;
 mod overlays;
 mod settings_ui;
 mod transformations;
@@ -2403,7 +2402,7 @@ enum BatchProgress {
     AiBgItem(PathBuf, RgbaImage),
     AiBgDone(usize, usize),
     Failed(String),
-    Done(usize, usize),
+    Done(usize, usize, usize), // ok, total, failed
     Cancelled(usize),
 }
 
@@ -2685,7 +2684,6 @@ struct PhotosApp {
     upscale_cache_key: Option<UpscaleCacheKey>,
     upscale_cache_tex: Option<Texture2D>,
     preview_source_revision: u64,
-    upscale_pending: bool,
     sharpen_slider_dragging: bool,
     upscale_slider_dragging: bool,
     undo_stack: Vec<PhotoHistoryState>,
@@ -3188,7 +3186,6 @@ impl PhotosApp {
             upscale_cache_key: None,
             upscale_cache_tex: None,
             preview_source_revision: 0,
-            upscale_pending: false,
             sharpen_slider_dragging: false,
             upscale_slider_dragging: false,
             undo_stack: Vec::new(),
@@ -4032,9 +4029,18 @@ impl PhotosApp {
             self.set_toast("Failed to move to Recycle Bin");
             return;
         }
-        self.viewer_selected
-            .retain(|selected_path| selected_path != cur);
+        // Remove from all in-memory lists and favorites
+        self.viewer_selected.retain(|p| p != cur);
         self.filmstrip_thumbs.remove(cur);
+        self.batch_files.retain(|p| p != cur);
+        self.combine_files.retain(|p| p != cur);
+        self.collage_files.retain(|p| p != cur);
+        self.library_favorites.retain(|p| p != cur);
+        // Also evict from AI background cache
+        Arc::make_mut(&mut self.batch_bg_cache).remove(cur);
+        // Persist favorites so deleted entry doesn't resurrect on restart
+        let _ = save_library_favorites(&self.library_favorites);
+
         if let Some(pos) = self.folder_images.iter().position(|f| f == cur) {
             self.folder_images.remove(pos);
             if !self.folder_images.is_empty() {
@@ -4295,6 +4301,18 @@ impl PhotosApp {
             self.upscale_cache_key = Some(cache_key);
             self.upscale_cache_tex = Some(self.display_tex.clone());
         }
+    }
+
+    /// Fast path: upload the maintained preview_img proxy directly without
+    /// re-running apply_adjustments over full-res base_img.
+    /// Used during interactive strokes (pen, clone-stamp) where preview_img
+    /// is already kept in sync with base_img by the caller.
+    fn refresh_preview_from_proxy(&mut self) {
+        self.overlay_composite_preview_dirty = true;
+        self.display_tex = rgba_to_tex(&self.preview_img);
+        // Invalidate upscale cache so the next full refresh picks up changes
+        self.upscale_cache_key = None;
+        self.upscale_cache_tex = None;
     }
 
     fn refresh_mask_texture(&mut self) {
@@ -4763,8 +4781,7 @@ impl PhotosApp {
         use image::Rgba;
         use imageproc::drawing::draw_text_mut;
 
-        const FONT_DATA: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
-        let font = FontRef::try_from_slice(FONT_DATA).unwrap();
+        let font = FontRef::try_from_slice(FONT_BYTES).unwrap();
 
         let img_w = self.base_img.width() as f32;
         let img_h = self.base_img.height() as f32;
@@ -4844,7 +4861,18 @@ impl PhotosApp {
         self.library_width.clamp(150.0, available)
     }
 
-    /// Returns normalized scroll delta: 1.0 per notch, scaled by sensitivity setting.
+    /// Returns the canvas viewport rect matching the same layout as draw_canvas().
+    fn canvas_view_rect(&self) -> Rect {
+        let top = 62.0;
+        let bottom = if self.show_filmstrip { 128.0 } else { 54.0 };
+        let left = self.canvas_left();
+        let right = self.canvas_right();
+        let cw = (right - left).max(0.0);
+        let ch = (screen_height() - top - bottom).max(0.0);
+        Rect::new(left, top, cw, ch)
+    }
+
+    /// Normalized scroll delta: 1.0 per notch, scaled by sensitivity setting.
     /// Divides by 120 because Windows sends WHEEL_DELTA (120 per notch) raw.
     fn scroll_delta(&self) -> f32 {
         let raw = mouse_wheel().1;
@@ -4854,6 +4882,34 @@ impl PhotosApp {
         // Normalize: Windows sends 120.0 per notch, macOS/Linux send ~1.0
         let normalized = if raw.abs() >= 60.0 { raw / 120.0 } else { raw };
         normalized * self.settings.scroll_sensitivity
+    }
+
+    /// Zoom by factor, anchoring on a screen-space point (cursor or canvas center).
+    fn apply_zoom(&mut self, factor: f32, anchor: Vec2, canvas_rect: Rect) {
+        let old_zoom = self.zoom;
+        self.zoom = (self.zoom * factor).clamp(0.1, 8.0);
+        if self.zoom >= 7.9 { self.zoom = 8.0; }
+        if (old_zoom - self.zoom).abs() < 0.0001 { return; }
+
+        let iw = self.base_img.width() as f32;
+        let ih = self.base_img.height() as f32;
+        let old_dw = iw * old_zoom;
+        let old_dh = ih * old_zoom;
+        let new_dw = iw * self.zoom;
+        let new_dh = ih * self.zoom;
+        let left = canvas_rect.x;
+        let top  = canvas_rect.y;
+        let cw   = canvas_rect.w;
+        let ch   = canvas_rect.h;
+
+        let old_dx = left + cw * 0.5 + self.pan.x - old_dw * 0.5;
+        let old_dy = top  + ch * 0.5 + self.pan.y - old_dh * 0.5;
+        let mx_rel = (anchor.x - old_dx) / old_zoom;
+        let my_rel = (anchor.y - old_dy) / old_zoom;
+        let new_dx = anchor.x - mx_rel * self.zoom;
+        let new_dy = anchor.y - my_rel * self.zoom;
+        self.pan.x = new_dx - left - cw * 0.5 + new_dw * 0.5;
+        self.pan.y = new_dy - top  - ch * 0.5 + new_dh * 0.5;
     }
 
     fn layers_strip_width(&self) -> f32 {
@@ -5365,7 +5421,10 @@ impl PhotosApp {
     }
 
     fn has_unsaved_changes(&self) -> bool {
-        self.single_dirty || !self.batch_bg_cache.is_empty()
+        self.single_dirty
+            || !self.batch_bg_cache.is_empty()
+            || !self.combine_files.is_empty()
+            || !self.collage_files.is_empty()
     }
 
     fn save_image_with_options(&self, img: &RgbaImage, path: &Path) -> Result<bool, String> {
@@ -8070,13 +8129,20 @@ impl PhotosApp {
                         self.set_toast(&error);
                         break;
                     }
-                    BatchProgress::Done(ok_cnt, total) => {
+                    BatchProgress::Done(ok_cnt, total, fail_cnt) => {
                         self.batch_status = None;
                         self.batch_preview_src = None;
                         self.filmstrip_thumbs.clear();
                         refresh_preview = true;
                         finished = true;
-                        self.set_toast(&format!("Batch finished {}/{} photos!", ok_cnt, total));
+                        if fail_cnt > 0 {
+                            self.set_toast(&format!(
+                                "Batch done: {}/{} exported, {} failed",
+                                ok_cnt, total, fail_cnt
+                            ));
+                        } else {
+                            self.set_toast(&format!("Batch finished {}/{} photos!", ok_cnt, total));
+                        }
                         break;
                     }
                     BatchProgress::Cancelled(done) => {
@@ -8447,13 +8513,15 @@ impl PhotosApp {
             {
                 self.toggle_fullscreen();
             } else if self.shortcut_pressed(ShortcutAction::ZoomIn) {
-                self.zoom = (self.zoom * 1.2).min(8.0).max(0.1);
-                // Lock at exactly 800% when reaching max
-                if self.zoom >= 7.9 {
-                    self.zoom = 8.0;
-                }
+                let canvas_rect = self.canvas_view_rect();
+                let m = vec2(mouse_position().0, mouse_position().1);
+                let anchor = if canvas_rect.contains(m) { m } else { vec2(canvas_rect.x + canvas_rect.w * 0.5, canvas_rect.y + canvas_rect.h * 0.5) };
+                self.apply_zoom(1.2, anchor, canvas_rect);
             } else if self.shortcut_pressed(ShortcutAction::ZoomOut) {
-                self.zoom = (self.zoom / 1.2).clamp(0.1, 8.0);
+                let canvas_rect = self.canvas_view_rect();
+                let m = vec2(mouse_position().0, mouse_position().1);
+                let anchor = if canvas_rect.contains(m) { m } else { vec2(canvas_rect.x + canvas_rect.w * 0.5, canvas_rect.y + canvas_rect.h * 0.5) };
+                self.apply_zoom(1.0 / 1.2, anchor, canvas_rect);
             } else if self.shortcut_pressed(ShortcutAction::ZoomActual) {
                 self.zoom = 1.0;
                 self.pan = Vec2::ZERO;

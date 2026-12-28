@@ -171,6 +171,7 @@ impl PhotosApp {
             let next_idx = std::sync::atomic::AtomicUsize::new(0);
             let done_cnt = std::sync::atomic::AtomicUsize::new(0);
             let ok_cnt = std::sync::atomic::AtomicUsize::new(0);
+            let fail_cnt = std::sync::atomic::AtomicUsize::new(0);
             let path_lock = std::sync::Mutex::new(());
             let gpu_lock = std::sync::Mutex::new(());
             let workers = std::thread::available_parallelism()
@@ -214,6 +215,7 @@ impl PhotosApp {
                             )
                         };
                         let Some(out_path) = out_path else {
+                            fail_cnt.fetch_add(1, Ordering::Relaxed);
                             let d = done_cnt.fetch_add(1, Ordering::Relaxed) + 1;
                             let _ = tx.send(BatchProgress::Step(d, total, fname));
                             continue;
@@ -224,6 +226,7 @@ impl PhotosApp {
                         } else if let Ok(loaded) = load_any_image(path) {
                             (loaded, false)
                         } else {
+                            fail_cnt.fetch_add(1, Ordering::Relaxed);
                             let d = done_cnt.fetch_add(1, Ordering::Relaxed) + 1;
                             let _ = tx.send(BatchProgress::Step(d, total, fname));
                             continue;
@@ -293,7 +296,12 @@ impl PhotosApp {
                             }
                             if save_any_image_with_quality(&final_img, &out_path, quality).is_ok() {
                                 ok_cnt.fetch_add(1, Ordering::Relaxed);
+                            } else {
+                                fail_cnt.fetch_add(1, Ordering::Relaxed);
                             }
+                        } else {
+                            // AI background op failed
+                            fail_cnt.fetch_add(1, Ordering::Relaxed);
                         }
 
                         let d = done_cnt.fetch_add(1, Ordering::Relaxed) + 1;
@@ -303,10 +311,11 @@ impl PhotosApp {
             });
 
             let ok = ok_cnt.load(Ordering::Relaxed);
+            let fail = fail_cnt.load(Ordering::Relaxed);
             if cancel.load(Ordering::Relaxed) {
                 let _ = tx.send(BatchProgress::Cancelled(ok));
             } else {
-                let _ = tx.send(BatchProgress::Done(ok, total));
+                let _ = tx.send(BatchProgress::Done(ok, total, fail));
             }
         });
     }
