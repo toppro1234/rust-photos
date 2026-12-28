@@ -30,8 +30,8 @@ def main():
     parser.add_argument(
         "--torch-profile",
         choices=TORCH_PROFILES,
-        default="cu128",
-        help="Use the CUDA 12.8 build by default, or cpu if NVIDIA acceleration is not needed.",
+        default="cpu",
+        help="Use the smaller CPU build by default, or cu128 for NVIDIA acceleration.",
     )
     parser.add_argument(
         "--download-birefnet",

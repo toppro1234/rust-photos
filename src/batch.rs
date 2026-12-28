@@ -555,29 +555,89 @@ impl PhotosApp {
                 handle_col,
             );
 
+            let header_title = format!(
+                "Batch Queue ({} photos) — drag top edge · Ctrl+Wheel to resize",
+                self.batch_files.len()
+            );
+            let ctrl_area_w = 104.0;
+            let header_fit = self.fit_text_to_width(
+                &header_title,
+                (strip.w - ctrl_area_w - 28.0).max(40.0),
+                12,
+            );
             self.text(
-                &format!(
-                    "Batch Queue ({} photos) — drag top edge to expand",
-                    self.batch_files.len()
-                ),
+                &header_fit,
                 strip.x + 12.0,
                 strip.y + 21.0,
                 12.0,
                 self.palette.text_muted,
             );
 
-            let inner_top = strip.y + 28.0;
+            // Compact thumbnail zoom controls (- [62px] +) on right side of tray header
+            const MIN_BATCH_THUMB: f32 = 44.0;
+            const MAX_BATCH_THUMB: f32 = 220.0;
+            let btn_y = strip.y + 8.0;
+            let btn_h = 18.0;
+            let plus_rect = Rect::new(strip.x + strip.w - 32.0, btn_y, 20.0, btn_h);
+            let val_rect = Rect::new(plus_rect.x - 46.0, btn_y, 44.0, btn_h);
+            let minus_rect = Rect::new(val_rect.x - 22.0, btn_y, 20.0, btn_h);
+            if self.button(
+                minus_rect,
+                "-",
+                false,
+                self.batch_queue_thumb_size <= MIN_BATCH_THUMB + 0.1,
+            ) {
+                self.batch_queue_thumb_size =
+                    (self.batch_queue_thumb_size - 16.0).clamp(MIN_BATCH_THUMB, MAX_BATCH_THUMB);
+            }
+            draw_rounded_rect(val_rect, 4.0, self.palette.btn_bg);
+            draw_rounded_rect_lines(val_rect, 4.0, 1.0, self.palette.border);
+            let size_lbl = format!("{:.0}px", self.batch_queue_thumb_size);
+            let sw_lbl = measure_text(&size_lbl, self.ui_font.as_ref(), 10, 1.0).width;
+            self.text(
+                &size_lbl,
+                val_rect.x + (val_rect.w - sw_lbl) * 0.5,
+                val_rect.y + 13.0,
+                10.5,
+                self.palette.text_primary,
+            );
+            if self.button(
+                plus_rect,
+                "+",
+                false,
+                self.batch_queue_thumb_size >= MAX_BATCH_THUMB - 0.1,
+            ) {
+                self.batch_queue_thumb_size =
+                    (self.batch_queue_thumb_size + 16.0).clamp(MIN_BATCH_THUMB, MAX_BATCH_THUMB);
+            }
+
+            let inner_top = strip.y + 30.0;
             let inner_bottom = strip.y + strip.h - 8.0;
             let inner_h = (inner_bottom - inner_top).max(1.0);
-            let cell = 72.0;
-            let cols = ((strip.w - 34.0) / cell).floor().max(1.0) as usize;
+            if !self.ui_blocked && strip.contains(m) {
+                let wheel = self.scroll_delta();
+                let ctrl_held =
+                    is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+                if wheel.abs() > 0.0 && ctrl_held {
+                    self.batch_queue_thumb_size = (self.batch_queue_thumb_size + wheel * 12.0)
+                        .clamp(MIN_BATCH_THUMB, MAX_BATCH_THUMB);
+                }
+            }
+            let thumb_size = self
+                .batch_queue_thumb_size
+                .clamp(MIN_BATCH_THUMB, MAX_BATCH_THUMB);
+            let thumb_gap = 10.0;
+            let cell = thumb_size + thumb_gap;
+            let cols = ((strip.w - 34.0 + thumb_gap) / cell).floor().max(1.0) as usize;
             let rows = (self.batch_files.len() + cols - 1) / cols;
-            let content_h = (rows as f32 * cell - 10.0).max(0.0);
+            let content_h = (rows as f32 * cell - thumb_gap).max(0.0);
             let max_scroll = (content_h - inner_h).max(0.0);
 
             if !self.ui_blocked && strip.contains(m) {
                 let wheel = self.scroll_delta();
-                if wheel.abs() > 0.0 {
+                let ctrl_held =
+                    is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+                if wheel.abs() > 0.0 && !ctrl_held {
                     self.batch_queue_scroll =
                         (self.batch_queue_scroll - wheel * 36.0).clamp(0.0, max_scroll);
                 }
@@ -627,7 +687,7 @@ impl PhotosApp {
                 let tx = strip.x + 12.0 + col as f32 * cell;
                 let ty = inner_top + row as f32 * cell - self.batch_queue_scroll;
                 let vis_y1 = ty.max(inner_top);
-                let vis_y2 = (ty + 62.0).min(inner_bottom);
+                let vis_y2 = (ty + thumb_size).min(inner_bottom);
                 if vis_y2 <= vis_y1 {
                     continue;
                 }
@@ -635,17 +695,17 @@ impl PhotosApp {
                 let p = self.batch_files[idx].clone();
                 visible_to_load.push(p.clone());
 
-                let vis_rect = Rect::new(tx, vis_y1, 62.0, vis_h);
+                let vis_rect = Rect::new(tx, vis_y1, thumb_size, vis_h);
                 if let Some(tex) = self.filmstrip_thumbs.get(&p) {
-                    let src_y = ((vis_y1 - ty) / 62.0) * tex.height();
-                    let src_h = (vis_h / 62.0) * tex.height();
+                    let src_y = ((vis_y1 - ty) / thumb_size) * tex.height();
+                    let src_h = (vis_h / thumb_size) * tex.height();
                     draw_texture_ex(
                         tex,
                         tx,
                         vis_y1,
                         WHITE,
                         DrawTextureParams {
-                            dest_size: Some(vec2(62.0, vis_h)),
+                            dest_size: Some(vec2(thumb_size, vis_h)),
                             source: Some(Rect::new(0.0, src_y, tex.width(), src_h)),
                             ..Default::default()
                         },
@@ -759,7 +819,6 @@ impl PhotosApp {
             BatchTab::Transformations,
             BatchTab::Watermark,
             BatchTab::Background,
-            BatchTab::Save,
         ];
         let labels = [
             "Crop",
@@ -768,7 +827,6 @@ impl PhotosApp {
             "Transformations",
             "Watermark",
             "Background AI",
-            "Save",
         ];
         let tab_gap = 5.0;
         let tab_width = (346.0 - tab_gap * (tabs.len() - 1) as f32) / tabs.len() as f32;
@@ -2145,40 +2203,6 @@ impl PhotosApp {
                         self.set_toast("Cleared AI BG changes");
                     }
                 }
-            }
-            BatchTab::Save => {
-                draw_glass_panel(
-                    Rect::new(px, y, pw, 112.0),
-                    self.settings.corner_radius,
-                    &self.palette,
-                    true,
-                );
-                self.text(
-                    "Batch Save",
-                    px + 14.0,
-                    y + 24.0,
-                    15.0,
-                    self.palette.text_primary,
-                );
-                let summary = format!(
-                    "{} format  ·  {}% quality  ·  {}",
-                    self.batch_save_format.label(),
-                    self.batch_quality.round() as i32,
-                    self.batch_output_mode.label()
-                );
-                self.text(&summary, px + 14.0, y + 48.0, 12.0, self.palette.text_muted);
-                let busy = self.batch_rx.is_some();
-                let btn_lbl = format!("Save {} Photos…", self.batch_files.len());
-                if self.button(
-                    Rect::new(px + 12.0, y + 62.0, pw - 24.0, 34.0),
-                    &btn_lbl,
-                    false,
-                    true,
-                ) && !busy
-                {
-                    self.open_batch_save_dialog();
-                }
-                y += 124.0;
             }
         }
 

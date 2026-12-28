@@ -360,18 +360,24 @@ pub enum ShortcutAction {
     SaveAs,
     Undo,
     Redo,
+    RevertOriginal,
     Copy,
     Paste,
     Print,
+    RunOcr,
+    OpenSettings,
     ToggleInfo,
     ToggleFullscreen,
     PreviousPhoto,
     NextPhoto,
     ZoomIn,
     ZoomOut,
+    ZoomActual,
     FitToScreen,
     ToggleFilmstrip,
     ToggleLibrary,
+    ToggleGrid,
+    ToggleCanvasBackground,
     ToggleSlideshow,
     PauseSlideshow,
     ExitSlideshow,
@@ -382,6 +388,7 @@ pub enum ShortcutAction {
     FlipVertical,
     ToggleCheckerboard,
     ExportBatch,
+    SwitchToView,
     SwitchToEdit,
     SwitchToBatch,
     SwitchToCombine,
@@ -390,24 +397,30 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 39] = [
         Self::OpenPhoto,
         Self::Save,
         Self::SaveAs,
         Self::Undo,
         Self::Redo,
+        Self::RevertOriginal,
         Self::Copy,
         Self::Paste,
         Self::Print,
+        Self::RunOcr,
+        Self::OpenSettings,
         Self::ToggleInfo,
         Self::ToggleFullscreen,
         Self::PreviousPhoto,
         Self::NextPhoto,
         Self::ZoomIn,
         Self::ZoomOut,
+        Self::ZoomActual,
         Self::FitToScreen,
         Self::ToggleFilmstrip,
         Self::ToggleLibrary,
+        Self::ToggleGrid,
+        Self::ToggleCanvasBackground,
         Self::ToggleSlideshow,
         Self::PauseSlideshow,
         Self::ExitSlideshow,
@@ -418,6 +431,7 @@ impl ShortcutAction {
         Self::FlipVertical,
         Self::ToggleCheckerboard,
         Self::ExportBatch,
+        Self::SwitchToView,
         Self::SwitchToEdit,
         Self::SwitchToBatch,
         Self::SwitchToCombine,
@@ -432,18 +446,24 @@ impl ShortcutAction {
             Self::SaveAs => "Save as",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
+            Self::RevertOriginal => "Revert to original",
             Self::Copy => "Copy",
             Self::Paste => "Paste",
             Self::Print => "Print",
+            Self::RunOcr => "Extract text (OCR)",
+            Self::OpenSettings => "Open settings",
             Self::ToggleInfo => "Photo information",
             Self::ToggleFullscreen => "Toggle full screen",
             Self::PreviousPhoto => "Previous photo",
             Self::NextPhoto => "Next photo",
             Self::ZoomIn => "Zoom in",
             Self::ZoomOut => "Zoom out",
+            Self::ZoomActual => "Zoom to 100%",
             Self::FitToScreen => "Fit to screen",
             Self::ToggleFilmstrip => "Toggle filmstrip",
             Self::ToggleLibrary => "Toggle library",
+            Self::ToggleGrid => "Toggle grid overlay",
+            Self::ToggleCanvasBackground => "Toggle canvas background",
             Self::ToggleSlideshow => "Start / stop slideshow",
             Self::PauseSlideshow => "Pause / resume slideshow",
             Self::ExitSlideshow => "Exit slideshow",
@@ -454,6 +474,7 @@ impl ShortcutAction {
             Self::FlipVertical => "Flip vertically",
             Self::ToggleCheckerboard => "Toggle transparency checkerboard",
             Self::ExportBatch => "Export batch",
+            Self::SwitchToView => "Switch to View",
             Self::SwitchToEdit => "Switch to Edit",
             Self::SwitchToBatch => "Switch to Batch",
             Self::SwitchToCombine => "Switch to Combine",
@@ -469,18 +490,24 @@ impl ShortcutAction {
             Self::SaveAs => "save_as",
             Self::Undo => "undo",
             Self::Redo => "redo",
+            Self::RevertOriginal => "revert_original",
             Self::Copy => "copy",
             Self::Paste => "paste",
             Self::Print => "print",
+            Self::RunOcr => "run_ocr",
+            Self::OpenSettings => "open_settings",
             Self::ToggleInfo => "toggle_info",
             Self::ToggleFullscreen => "toggle_fullscreen",
             Self::PreviousPhoto => "previous_photo",
             Self::NextPhoto => "next_photo",
             Self::ZoomIn => "zoom_in",
             Self::ZoomOut => "zoom_out",
+            Self::ZoomActual => "zoom_actual",
             Self::FitToScreen => "fit_to_screen",
             Self::ToggleFilmstrip => "toggle_filmstrip",
             Self::ToggleLibrary => "toggle_library",
+            Self::ToggleGrid => "toggle_grid",
+            Self::ToggleCanvasBackground => "toggle_canvas_background",
             Self::ToggleSlideshow => "toggle_slideshow",
             Self::PauseSlideshow => "pause_slideshow",
             Self::ExitSlideshow => "exit_slideshow",
@@ -491,6 +518,7 @@ impl ShortcutAction {
             Self::FlipVertical => "flip_vertical",
             Self::ToggleCheckerboard => "toggle_checkerboard",
             Self::ExportBatch => "export_batch",
+            Self::SwitchToView => "switch_to_view",
             Self::SwitchToEdit => "switch_to_edit",
             Self::SwitchToBatch => "switch_to_batch",
             Self::SwitchToCombine => "switch_to_combine",
@@ -506,18 +534,24 @@ impl ShortcutAction {
             Self::SaveAs => ("S", true, true),
             Self::Undo => ("Z", true, false),
             Self::Redo => ("Y", true, false),
+            Self::RevertOriginal => ("Backspace", true, true),
             Self::Copy => ("C", true, false),
             Self::Paste => ("V", true, false),
             Self::Print => ("P", true, false),
+            Self::RunOcr => ("O", true, true),
+            Self::OpenSettings => ("Comma", true, false),
             Self::ToggleInfo => ("I", true, false),
             Self::ToggleFullscreen => ("F11", false, false),
             Self::PreviousPhoto => ("Left", false, false),
             Self::NextPhoto => ("Right", false, false),
             Self::ZoomIn => ("Equal", false, true),
             Self::ZoomOut => ("Minus", false, false),
+            Self::ZoomActual => ("Key1", false, false),
             Self::FitToScreen => ("Key0", false, false),
             Self::ToggleFilmstrip => ("F", false, false),
             Self::ToggleLibrary => ("L", true, false),
+            Self::ToggleGrid => ("G", false, false),
+            Self::ToggleCanvasBackground => ("B", false, false),
             Self::ToggleSlideshow => ("F5", false, false),
             Self::PauseSlideshow => ("Space", false, false),
             Self::ExitSlideshow => ("Escape", false, false),
@@ -528,6 +562,7 @@ impl ShortcutAction {
             Self::FlipVertical => ("J", true, false),
             Self::ToggleCheckerboard => ("T", true, false),
             Self::ExportBatch => ("E", true, true),
+            Self::SwitchToView => ("Key0", true, false),
             Self::SwitchToEdit => ("Key1", true, false),
             Self::SwitchToBatch => ("Key2", true, false),
             Self::SwitchToCombine => ("Key3", true, false),
@@ -595,6 +630,7 @@ impl KeyBinding {
                 | "PageDown"
                 | "Equal"
                 | "Minus"
+                | "Comma"
                 | "KpAdd"
                 | "KpSubtract"
                 | "Kp0"
@@ -648,6 +684,7 @@ impl KeyBinding {
             "Key9" => "9",
             "Equal" => "=",
             "Minus" => "-",
+            "Comma" => ",",
             "KpAdd" => "Num +",
             "KpSubtract" => "Num -",
             _ => self.key.as_str(),
@@ -1706,6 +1743,200 @@ pub fn draw_chevron_icon(cx: f32, cy: f32, size: f32, left: bool, color: Color) 
             color,
         );
     }
+}
+
+pub fn draw_folder_open_icon(cx: f32, cy: f32, size: f32, color: Color) {
+    let w = size * 0.96;
+    let h = size * 0.72;
+    let x = cx - w * 0.5;
+    let y = cy - h * 0.45;
+    let t = 1.4;
+    // Back folder tab & outline
+    draw_line(x, y + h, x, y, t, color);
+    draw_line(x, y, x + w * 0.38, y, t, color);
+    draw_line(x + w * 0.38, y, x + w * 0.5, y + h * 0.22, t, color);
+    draw_line(x + w * 0.5, y + h * 0.22, x + w * 0.9, y + h * 0.22, t, color);
+    draw_line(x + w * 0.9, y + h * 0.22, x + w * 0.9, y + h * 0.42, t, color);
+    // Open front flap
+    draw_line(x, y + h, x + w * 0.18, y + h * 0.42, t, color);
+    draw_line(x + w * 0.18, y + h * 0.42, x + w, y + h * 0.42, t, color);
+    draw_line(x + w, y + h * 0.42, x + w * 0.84, y + h, t, color);
+    draw_line(x, y + h, x + w * 0.84, y + h, t, color);
+}
+
+pub fn draw_undo_redo_icon(cx: f32, cy: f32, size: f32, redo: bool, color: Color) {
+    let dir = if redo { 1.0 } else { -1.0 };
+    let r = size * 0.38;
+    let t = 1.5;
+    // Curved arc
+    let segs = 12;
+    let start_a = -std::f32::consts::FRAC_PI_2;
+    let end_a = std::f32::consts::FRAC_PI_2 * 0.6;
+    let mut prev = vec2(
+        cx - dir * r * 0.25 + dir * r * start_a.cos(),
+        cy + r * 0.2 + r * start_a.sin(),
+    );
+    for i in 1..=segs {
+        let f = i as f32 / segs as f32;
+        let a = start_a + (end_a - start_a) * f;
+        let p = vec2(
+            cx - dir * r * 0.25 + dir * r * a.cos(),
+            cy + r * 0.2 + r * a.sin(),
+        );
+        draw_line(prev.x, prev.y, p.x, p.y, t, color);
+        prev = p;
+    }
+    // Horizontal stem reaching arrow tip
+    let tip_x = cx + dir * size * 0.42;
+    let top_y = cy + r * 0.2 - r;
+    draw_line(cx - dir * r * 0.25, top_y, tip_x, top_y, t, color);
+    // Arrowhead
+    draw_line(tip_x, top_y, tip_x - dir * size * 0.2, top_y - size * 0.18, t, color);
+    draw_line(tip_x, top_y, tip_x - dir * size * 0.2, top_y + size * 0.18, t, color);
+}
+
+pub fn draw_compare_icon(cx: f32, cy: f32, size: f32, color: Color) {
+    let w = size * 0.88;
+    let h = size * 0.72;
+    let x = cx - w * 0.5;
+    let y = cy - h * 0.5;
+    draw_rectangle_lines(x, y, w, h, 1.4, color);
+    // Filled left half with subtle alpha
+    draw_rectangle(x + 1.0, y + 1.0, w * 0.5 - 1.5, h - 2.0, Color::new(color.r, color.g, color.b, 0.35));
+    // Vertical divider
+    draw_line(cx, y - 1.5, cx, y + h + 1.5, 1.6, color);
+}
+
+pub fn draw_info_icon(cx: f32, cy: f32, size: f32, color: Color) {
+    let r = size * 0.44;
+    draw_circle_lines(cx, cy, r, 1.4, color);
+    // Dot
+    draw_circle(cx, cy - r * 0.38, 1.2, color);
+    // Stem
+    draw_line(cx, cy - r * 0.06, cx, cy + r * 0.46, 1.6, color);
+}
+
+pub fn draw_copy_icon(cx: f32, cy: f32, size: f32, color: Color) {
+    let w = size * 0.54;
+    let h = size * 0.62;
+    let off = size * 0.14;
+    // Back sheet
+    let bx = cx - w * 0.5 - off * 0.6;
+    let by = cy - h * 0.5 - off * 0.6;
+    draw_line(bx, by, bx + w, by, 1.3, color);
+    draw_line(bx, by, bx, by + h, 1.3, color);
+    draw_line(bx + w, by, bx + w, by + off * 1.4, 1.3, color);
+    draw_line(bx, by + h, bx + off * 1.4, by + h, 1.3, color);
+    // Front sheet
+    let fx = cx - w * 0.5 + off * 0.8;
+    let fy = cy - h * 0.5 + off * 0.8;
+    draw_rectangle_lines(fx, fy, w, h, 1.4, color);
+}
+
+pub fn draw_save_icon(cx: f32, cy: f32, size: f32, color: Color) {
+    let s = size * 0.84;
+    let x = cx - s * 0.5;
+    let y = cy - s * 0.5;
+    let cut = s * 0.24;
+    let t = 1.4;
+    // Floppy outline with top-right chamfer
+    draw_line(x, y, x + s - cut, y, t, color);
+    draw_line(x + s - cut, y, x + s, y + cut, t, color);
+    draw_line(x + s, y + cut, x + s, y + s, t, color);
+    draw_line(x + s, y + s, x, y + s, t, color);
+    draw_line(x, y + s, x, y, t, color);
+    // Top metal shutter
+    draw_rectangle_lines(x + s * 0.2, y, s * 0.5, s * 0.34, 1.2, color);
+    // Bottom label
+    draw_rectangle_lines(x + s * 0.2, y + s * 0.56, s * 0.6, s * 0.44, 1.2, color);
+}
+
+pub fn draw_save_as_icon(cx: f32, cy: f32, size: f32, color: Color) {
+    draw_save_icon(cx - size * 0.08, cy - size * 0.04, size * 0.9, color);
+    // Small '+' badge at bottom-right
+    let px = cx + size * 0.3;
+    let py = cy + size * 0.28;
+    let arm = size * 0.17;
+    draw_line(px - arm, py, px + arm, py, 1.6, color);
+    draw_line(px, py - arm, px, py + arm, 1.6, color);
+}
+
+pub fn draw_add_files_icon(cx: f32, cy: f32, size: f32, color: Color) {
+    let w = size * 0.62;
+    let h = size * 0.78;
+    let x = cx - w * 0.5 - size * 0.08;
+    let y = cy - h * 0.5;
+    let t = 1.4;
+    let fold = w * 0.34;
+    draw_line(x, y, x + w - fold, y, t, color);
+    draw_line(x + w - fold, y, x + w, y + fold, t, color);
+    draw_line(x + w, y + fold, x + w, y + h, t, color);
+    draw_line(x + w, y + h, x, y + h, t, color);
+    draw_line(x, y + h, x, y, t, color);
+    // '+' badge
+    let px = cx + size * 0.26;
+    let py = cy + size * 0.22;
+    let arm = size * 0.18;
+    draw_line(px - arm, py, px + arm, py, 1.6, color);
+    draw_line(px, py - arm, px, py + arm, 1.6, color);
+}
+
+pub fn draw_add_folder_icon(cx: f32, cy: f32, size: f32, color: Color) {
+    draw_folder_open_icon(cx - size * 0.05, cy - size * 0.04, size * 0.88, color);
+    let px = cx + size * 0.28;
+    let py = cy + size * 0.24;
+    let arm = size * 0.17;
+    draw_line(px - arm, py, px + arm, py, 1.6, color);
+    draw_line(px, py - arm, px, py + arm, 1.6, color);
+}
+
+pub fn draw_export_icon(cx: f32, cy: f32, size: f32, color: Color) {
+    let s = size * 0.76;
+    let x = cx - s * 0.5;
+    let y = cy - s * 0.42;
+    let t = 1.5;
+    // Open tray bottom & sides
+    draw_line(x, y + s * 0.48, x, y + s, t, color);
+    draw_line(x, y + s, x + s, y + s, t, color);
+    draw_line(x + s, y + s, x + s, y + s * 0.48, t, color);
+    // Upward export arrow
+    let top_y = cy - size * 0.36;
+    let bot_y = cy + size * 0.16;
+    draw_line(cx, bot_y, cx, top_y, t, color);
+    draw_line(cx, top_y, cx - size * 0.22, top_y + size * 0.22, t, color);
+    draw_line(cx, top_y, cx + size * 0.22, top_y + size * 0.22, t, color);
+}
+
+pub fn draw_fullscreen_icon(cx: f32, cy: f32, size: f32, exit: bool, color: Color) {
+    let r = size * 0.38;
+    let leg = size * 0.2;
+    let t = 1.5;
+    if !exit {
+        // Four outward corner brackets
+        for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            let ex = cx + sx * r;
+            let ey = cy + sy * r;
+            draw_line(ex, ey, ex - sx * leg, ey, t, color);
+            draw_line(ex, ey, ex, ey - sy * leg, t, color);
+        }
+    } else {
+        // Four inward corner brackets (exit fullscreen)
+        let inner = size * 0.14;
+        for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            let ex = cx + sx * inner;
+            let ey = cy + sy * inner;
+            draw_line(ex, ey, ex + sx * leg, ey, t, color);
+            draw_line(ex, ey, ex, ey + sy * leg, t, color);
+        }
+    }
+}
+
+pub fn draw_more_icon(cx: f32, cy: f32, size: f32, color: Color) {
+    let d = size * 0.28;
+    let r = 1.65;
+    draw_circle(cx - d, cy, r, color);
+    draw_circle(cx, cy, r, color);
+    draw_circle(cx + d, cy, r, color);
 }
 
 pub fn hsv_to_rgba(h_deg: f32, s: f32, v: f32) -> [u8; 4] {

@@ -21,35 +21,7 @@ impl PhotosApp {
         let mut width = self.library_panel_width();
         let pinned_visible = pinned && width > 0.0;
 
-        // Collapsed or responsively hidden on narrow window: show slim floating arrow tab on left edge
-        if !pinned_visible && !self.library_hover_open {
-            let tab = Rect::new(2.0, tab_y, tab_w, tab_h);
-            let hov = !self.ui_blocked && tab.contains(m);
-            draw_rounded_rect(
-                tab,
-                6.0,
-                if hov {
-                    self.palette.accent
-                } else {
-                    Color::from_rgba(44, 46, 54, 235)
-                },
-            );
-            draw_rounded_rect_lines(tab, 6.0, 1.0, self.palette.border);
-            let cx = tab.x + tab.w * 0.5;
-            let cy = tab.y + tab.h * 0.5;
-            draw_line(cx - 3.0, cy - 6.0, cx + 3.0, cy, 1.8, WHITE);
-            draw_line(cx + 3.0, cy, cx - 3.0, cy + 6.0, 1.8, WHITE);
-            if hov {
-                self.library_hover_open = true;
-                if is_mouse_button_pressed(MouseButton::Left) {
-                    self.library_open = true;
-                    self.library_hover_open = false;
-                }
-            }
-            return;
-        }
-
-        // Compute visible width (pinned uses library_panel_width; hover overlay uses clamped library_width)
+        // Compute target visible width (pinned uses library_panel_width; hover overlay uses clamped library_width)
         let sidebar_width = if self.mode == EditorMode::Viewer {
             0.0
         } else {
@@ -60,9 +32,70 @@ impl PhotosApp {
             width = self.library_width.clamp(150.0, available);
         }
 
-        // Resize splitter along right edge (drag narrower than 130px to auto-hide!)
-        let splitter = Rect::new(10.0 + width - 5.0, panel_y, 10.0, panel_h);
-        if !self.ui_blocked && splitter.contains(m) && is_mouse_button_pressed(MouseButton::Left) {
+        // Handle floating collapsed arrow tab interaction before deciding slide target
+        let collapsed_tab = Rect::new(2.0, tab_y, tab_w, tab_h);
+        let collapsed_hov = !self.ui_blocked && !pinned_visible && !self.library_hover_open && collapsed_tab.contains(m);
+        if collapsed_hov {
+            self.library_hover_open = true;
+            if is_mouse_button_pressed(MouseButton::Left) {
+                self.library_open = true;
+                self.library_hover_open = false;
+            }
+        }
+
+        // Auto-hide hover overlay when pointer leaves both target panel area and attached tab
+        let target_panel = Rect::new(10.0, panel_y, width, panel_h);
+        let target_tab = Rect::new(target_panel.x + target_panel.w + 1.0, tab_y, tab_w, tab_h);
+        let busy_drag = self.library_resizing
+            || self.library_split_resizing
+            || self.library_tree_scrolling
+            || self.library_thumbnail_scrolling
+            || self.library_options_open;
+        if !pinned_visible
+            && self.library_hover_open
+            && !busy_drag
+            && !target_panel.contains(m)
+            && !target_tab.contains(m)
+            && !collapsed_tab.contains(m)
+        {
+            self.library_hover_open = false;
+        }
+
+        let want_open = (self.library_open && self.library_panel_width() > 0.0) || self.library_hover_open;
+        let slide_key = Self::anim_key("library_drawer_slide", &[]);
+        let slide_t = self.anim_float(slide_key, if want_open { 1.0 } else { 0.0 }, 16.0);
+        // Smooth ease-out curve for crisp drawer slide feel
+        let eased_t = 1.0 - (1.0 - slide_t).powi(3);
+
+        // Fully collapsed: draw slim floating arrow tab on left edge with animated hover color
+        if slide_t <= 0.005 && !want_open {
+            let tab_hov_key = Self::anim_key("library_collapsed_tab_hov", &[]);
+            let hov_t = self.anim_float(tab_hov_key, if collapsed_hov { 1.0 } else { 0.0 }, 18.0);
+            let bg = Self::anim_color(
+                Color::from_rgba(44, 46, 54, 235),
+                self.palette.accent,
+                hov_t,
+            );
+            draw_rounded_rect(collapsed_tab, 6.0, bg);
+            draw_rounded_rect_lines(collapsed_tab, 6.0, 1.0, self.palette.border);
+            let cx = collapsed_tab.x + collapsed_tab.w * 0.5;
+            let cy = collapsed_tab.y + collapsed_tab.h * 0.5;
+            draw_line(cx - 3.0, cy - 6.0, cx + 3.0, cy, 1.8, WHITE);
+            draw_line(cx + 3.0, cy, cx - 3.0, cy + 6.0, 1.8, WHITE);
+            return;
+        }
+
+        // Slide panel horizontally from left edge using eased_t
+        let slide_offset = (width + 14.0) * (1.0 - eased_t);
+        let panel_x = 10.0 - slide_offset;
+        let panel = Rect::new(panel_x, panel_y, width, panel_h);
+        // Arrow tab attached to the right edge of the panel (slides smoothly with the drawer)
+        let tab = Rect::new((panel.x + panel.w + 1.0).max(2.0), tab_y, tab_w, tab_h);
+        let tab_hov = !self.ui_blocked && tab.contains(m);
+
+        // Resize splitter along right edge (drag narrower than 130px to auto-hide with animation!)
+        let splitter = Rect::new(panel.x + width - 5.0, panel_y, 10.0, panel_h);
+        if want_open && !self.ui_blocked && splitter.contains(m) && is_mouse_button_pressed(MouseButton::Left) {
             self.library_resizing = true;
         }
         if !self.ui_blocked && self.library_resizing && is_mouse_button_down(MouseButton::Left) {
@@ -74,39 +107,30 @@ impl PhotosApp {
                 self.library_resizing = false;
                 self.library_split_resizing = false;
                 self.library_width = 240.0;
-                return;
+            } else {
+                self.library_width = raw_w.clamp(150.0, max_width);
+                width = self.library_width;
             }
-            self.library_width = raw_w.clamp(150.0, max_width);
-            width = self.library_width;
         }
 
-        let panel = Rect::new(10.0, panel_y, width, panel_h);
-        // Arrow tab attached to the right edge of the open panel (click to pin/unpin/hide)
-        let tab = Rect::new(panel.x + panel.w + 1.0, tab_y, tab_w, tab_h);
+        let panel = Rect::new(panel_x, panel_y, width, panel_h);
+        let tab = Rect::new((panel.x + panel.w + 1.0).max(2.0), tab_y, tab_w, tab_h);
         let tab_hov = !self.ui_blocked && tab.contains(m);
-        let busy_drag = self.library_resizing
-            || self.library_split_resizing
-            || self.library_tree_scrolling
-            || self.library_thumbnail_scrolling
-            || self.library_options_open;
-
-        // Auto-hide hover overlay when pointer leaves both panel and arrow tab
-        if !pinned_visible && !busy_drag && !panel.contains(m) && !tab.contains(m) {
-            self.library_hover_open = false;
-            return;
-        }
 
         draw_glass_panel(panel, self.settings.corner_radius, &self.palette, false);
-        // Draw attached arrow tab: accent blue ">" when hover-open (click to pin), "<" when pinned (click to hide)
-        draw_rounded_rect(
-            tab,
-            6.0,
-            if !pinned_visible || tab_hov {
-                self.palette.accent
-            } else {
-                Color::from_rgba(44, 46, 54, 235)
-            },
+        // Draw attached arrow tab with smooth hover transition
+        let attached_hov_key = Self::anim_key("library_attached_tab_hov", &[]);
+        let attached_hov_t = self.anim_float(
+            attached_hov_key,
+            if !pinned_visible || tab_hov { 1.0 } else { 0.0 },
+            18.0,
         );
+        let tab_bg = Self::anim_color(
+            Color::from_rgba(44, 46, 54, 235),
+            self.palette.accent,
+            attached_hov_t,
+        );
+        draw_rounded_rect(tab, 6.0, tab_bg);
         draw_rounded_rect_lines(tab, 6.0, 1.0, self.palette.border);
         {
             let cx = tab.x + tab.w * 0.5;
@@ -119,62 +143,60 @@ impl PhotosApp {
                 draw_line(cx + 3.0, cy, cx - 3.0, cy + 6.0, 1.8, WHITE);
             }
         }
-        if tab_hov && is_mouse_button_pressed(MouseButton::Left) {
+        if want_open && tab_hov && is_mouse_button_pressed(MouseButton::Left) {
             if pinned_visible {
                 self.library_open = false;
                 self.library_hover_open = false;
                 self.library_resizing = false;
                 self.library_split_resizing = false;
-                return;
             } else {
                 self.library_open = true;
                 self.library_hover_open = false;
             }
         }
-        self.draw_icon_tooltip(
-            tab,
-            if pinned_visible {
-                "Hide folder browser"
-            } else {
-                "Pin folder browser"
-            },
-        );
-
-        // Full-width top tabs (no redundant "<" button next to Both)
-        let tabs = Rect::new(panel.x + 8.0, panel.y + 8.0, panel.w - 16.0, 28.0);
-        let tab_width = tabs.w / 3.0;
-        let short_labels = width < 210.0;
-        for (index, (tab, label)) in [
-            (
-                LibraryTab::Folders,
-                if short_labels { "Fld" } else { "Folders" },
-            ),
-            (
-                LibraryTab::Favorites,
-                if short_labels { "Fav" } else { "Favorites" },
-            ),
-            (LibraryTab::Both, "Both"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let rect = Rect::new(
-                tabs.x + index as f32 * tab_width,
-                tabs.y,
-                tab_width - 2.0,
-                tabs.h,
+        if want_open {
+            self.draw_icon_tooltip(
+                tab,
+                if pinned_visible {
+                    "Hide folder browser"
+                } else {
+                    "Pin folder browser"
+                },
             );
-            if self.button(rect, label, self.library_tab == *tab, false) {
-                self.library_tab = *tab;
-            }
         }
+
+        // Animated segmented pill bar for top tabs (Folders | Favorites | Both)
+        let tabs = Rect::new(panel.x + 8.0, panel.y + 8.0, panel.w - 16.0, 28.0);
+        let short_labels = width < 210.0;
+        let tab_labels = [
+            if short_labels { "Fld" } else { "Folders" },
+            if short_labels { "Fav" } else { "Favorites" },
+            "Both",
+        ];
+        let active_tab_idx = match self.library_tab {
+            LibraryTab::Folders => 0,
+            LibraryTab::Favorites => 1,
+            LibraryTab::Both => 2,
+        };
+        let prev_tab_blocked = self.ui_blocked;
+        if !want_open {
+            self.ui_blocked = true;
+        }
+        if let Some(clicked_idx) = self.segmented_bar(tabs, &tab_labels, active_tab_idx) {
+            self.library_tab = match clicked_idx {
+                0 => LibraryTab::Folders,
+                1 => LibraryTab::Favorites,
+                _ => LibraryTab::Both,
+            };
+        }
+        self.ui_blocked = prev_tab_blocked;
 
         let footer_h = 30.0;
         let body_top = panel.y + 44.0;
         let body_bottom = (panel.y + panel.h - footer_h - 4.0).max(body_top + 1.0);
         let body_height = (body_bottom - body_top).max(1.0);
         let prev_ui_blocked = self.ui_blocked;
-        if self.library_options_open {
+        if self.library_options_open || !want_open {
             self.ui_blocked = true;
         }
         match self.library_tab {
@@ -259,21 +281,33 @@ impl PhotosApp {
         );
         let gear_rect = Rect::new(panel.x + panel.w - 30.0, footer_y + 3.0, 24.0, 24.0);
         let gear_hov = !self.ui_blocked && gear_rect.contains(m);
-        if self.library_options_open || gear_hov {
-            draw_rounded_rect(
-                gear_rect,
-                5.0,
-                if self.library_options_open {
-                    Color::new(
-                        self.palette.accent.r,
-                        self.palette.accent.g,
-                        self.palette.accent.b,
-                        0.45,
-                    )
-                } else {
-                    self.palette.btn_hover
-                },
-            );
+        let gear_hov_key = Self::anim_key("library_footer_gear_hov", &[]);
+        let gear_hov_t = self.anim_float(
+            gear_hov_key,
+            if self.library_options_open || gear_hov {
+                1.0
+            } else {
+                0.0
+            },
+            18.0,
+        );
+        if gear_hov_t > 0.01 {
+            let gear_bg = if self.library_options_open {
+                Color::new(
+                    self.palette.accent.r,
+                    self.palette.accent.g,
+                    self.palette.accent.b,
+                    0.45 * gear_hov_t,
+                )
+            } else {
+                Color::new(
+                    self.palette.btn_hover.r,
+                    self.palette.btn_hover.g,
+                    self.palette.btn_hover.b,
+                    self.palette.btn_hover.a * gear_hov_t,
+                )
+            };
+            draw_rounded_rect(gear_rect, 5.0, gear_bg);
         }
         {
             let gx = gear_rect.x + gear_rect.w * 0.5;

@@ -34,16 +34,6 @@ impl PhotosApp {
                 20.0,
                 self.palette.text_primary,
             );
-            let hint = "Open or paste a photo, or use Edit beside OCR in Viewer";
-            let hint = self.fit_text_to_width(hint, (canvas_rect.w - 32.0).max(0.0), 13);
-            let hint_width = measure_text(&hint, self.ui_font.as_ref(), 13, 1.0).width;
-            self.text(
-                &hint,
-                canvas_rect.x + (canvas_rect.w - hint_width) * 0.5,
-                canvas_rect.y + canvas_rect.h * 0.5 + 20.0,
-                13.0,
-                self.palette.text_muted,
-            );
             return;
         }
 
@@ -1138,9 +1128,6 @@ impl PhotosApp {
             16.0,
             self.palette.text_primary,
         );
-        let hint = "Open or paste a photo here, or return to Viewer and press Edit beside OCR to transfer its selected photo.";
-        let hint = self.fit_text_to_width(hint, panel_rect.w - 36.0, 13);
-        self.text(&hint, sx + 18.0, top + 64.0, 13.0, self.palette.text_muted);
     }
 
     pub(super) fn draw_right_sidebar(&mut self) {

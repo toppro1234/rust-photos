@@ -61,24 +61,26 @@ impl PhotosApp {
         let px = panel.x + 16.0;
         let pw = panel.w - 32.0;
         let tabs = [
-            (SettingsTab::Appearance, "Appearance"),
-            (SettingsTab::Editing, "Editing"),
-            (SettingsTab::Performance, "Performance"),
-            (SettingsTab::Slideshow, "Slideshow"),
-            (SettingsTab::Shortcuts, "Keyboard"),
+            SettingsTab::Appearance,
+            SettingsTab::Editing,
+            SettingsTab::Performance,
+            SettingsTab::Slideshow,
+            SettingsTab::Shortcuts,
         ];
-        let tab_gap = 6.0;
-        let tab_w = ((pw - tab_gap * (tabs.len() - 1) as f32) / tabs.len() as f32).max(1.0);
-        for (index, (tab, label)) in tabs.iter().enumerate() {
-            let rect = Rect::new(
-                px + index as f32 * (tab_w + tab_gap),
-                panel.y + 40.0,
-                tab_w,
-                28.0,
-            );
-            if self.button(rect, label, self.settings_tab == *tab, false) {
+        let tab_labels = ["Appearance", "Editing", "Performance", "Slideshow", "Keyboard"];
+        let active_tab_idx = tabs
+            .iter()
+            .position(|t| *t == self.settings_tab)
+            .unwrap_or(0);
+        if let Some(next_idx) = self.segmented_bar(
+            Rect::new(px, panel.y + 40.0, pw, 28.0),
+            &tab_labels,
+            active_tab_idx,
+        ) {
+            let tab = tabs[next_idx];
+            if tab != self.settings_tab {
                 let cancelled_capture = self.shortcut_capture.take().is_some();
-                self.settings_tab = *tab;
+                self.settings_tab = tab;
                 self.settings_scroll = 0.0;
                 self.settings_scrolling = false;
                 self.shortcut_scroll = 0.0;

@@ -58,12 +58,14 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use transformations::{apply_transformations, TransformSettings};
 use ui::{
-    build_hex_palette, build_hue_sat_spectrum_bytes, draw_ambient_backdrop, draw_chevron_icon,
-    draw_flip_icon, draw_gear_icon, draw_glass_panel, draw_pointy_hex, draw_pointy_hex_lines,
-    draw_print_icon, draw_rotate_icon, draw_rounded_rect, draw_rounded_rect_lines, draw_share_icon,
-    draw_trash_icon, hsl_to_rgba, is_bright_color, parse_hex_rgb, rgba_to_hsl, AppSettings,
-    ExportFormat, GlassMaterial, GlassPalette, GlassTheme, KeyBinding, ShortcutAction, ThemeMode,
-    UpscaleFilter,
+    build_hex_palette, build_hue_sat_spectrum_bytes, draw_add_files_icon, draw_add_folder_icon,
+    draw_ambient_backdrop, draw_chevron_icon, draw_compare_icon, draw_copy_icon,
+    draw_export_icon, draw_flip_icon, draw_folder_open_icon, draw_fullscreen_icon, draw_gear_icon,
+    draw_glass_panel, draw_info_icon, draw_more_icon, draw_pointy_hex, draw_pointy_hex_lines,
+    draw_print_icon, draw_rotate_icon, draw_rounded_rect, draw_rounded_rect_lines,
+    draw_save_as_icon, draw_save_icon, draw_share_icon, draw_trash_icon, draw_undo_redo_icon,
+    hsl_to_rgba, is_bright_color, parse_hex_rgb, rgba_to_hsl, AppSettings, ExportFormat,
+    GlassMaterial, GlassPalette, GlassTheme, KeyBinding, ShortcutAction, ThemeMode, UpscaleFilter,
 };
 
 const LOGO_BYTES: &[u8] = include_bytes!("../assets/logo.png");
@@ -1947,7 +1949,6 @@ enum BatchTab {
     Transformations,
     Watermark,
     Background,
-    Save,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2898,6 +2899,7 @@ struct PhotosApp {
     batch_save_text_focus: Option<BatchSaveTextField>,
     batch_bg_cache: Arc<HashMap<PathBuf, RgbaImage>>,
     batch_queue_height: f32,
+    batch_queue_thumb_size: f32,
     batch_queue_scroll: f32,
     batch_queue_resizing: bool,
     batch_queue_scrolling: bool,
@@ -2923,6 +2925,7 @@ struct PhotosApp {
     show_quit_confirm: bool,
     quit_handled: bool,
     ui_blocked: bool,
+    ui_anim: std::cell::RefCell<HashMap<u64, f32>>,
     show_ai_setup: bool,
     accent_hex_input: String,
     accent_hex_focused: bool,
@@ -3079,6 +3082,7 @@ fn shortcut_key_code(name: &str) -> Option<KeyCode> {
         "PageDown" => KeyCode::PageDown,
         "Equal" => KeyCode::Equal,
         "Minus" => KeyCode::Minus,
+        "Comma" => KeyCode::Comma,
         "KpAdd" => KeyCode::KpAdd,
         "KpSubtract" => KeyCode::KpSubtract,
         "Kp0" => KeyCode::Kp0,
@@ -3393,6 +3397,7 @@ impl PhotosApp {
             batch_save_text_focus: None,
             batch_bg_cache: Arc::new(HashMap::new()),
             batch_queue_height: 108.0,
+            batch_queue_thumb_size: 62.0,
             batch_queue_scroll: 0.0,
             batch_queue_resizing: false,
             batch_queue_scrolling: false,
@@ -3418,6 +3423,7 @@ impl PhotosApp {
             show_quit_confirm: false,
             quit_handled: false,
             ui_blocked: false,
+            ui_anim: std::cell::RefCell::new(HashMap::new()),
             show_ai_setup: false,
             accent_hex_input: accent_hex_init,
             accent_hex_focused: false,
@@ -4542,6 +4548,38 @@ impl PhotosApp {
         self.single_dirty = true;
     }
 
+    fn revert_to_original(&mut self) {
+        if self.mode == EditorMode::Single && !self.edit_has_image {
+            return;
+        }
+        self.record_base_history();
+        self.base_img = self.original_img.clone();
+        self.mark_preview_source_changed();
+        self.adj = Adjustments::default();
+        self.crop_norm = [0.0, 0.0, 1.0, 1.0];
+        self.clipboard_overlays.clear();
+        self.overlay_composite_preview_tex = None;
+        self.overlay_composite_preview_dirty = true;
+        self.selected_clipboard_overlay = None;
+        self.clipboard_overlay_interaction = OverlayInteraction::None;
+        self.overlay_history_gesture_active = false;
+        self.overlay_menu_open = false;
+        self.overlay_blend_open = false;
+        self.overlay_style_open = false;
+        self.overlay_font_open = false;
+        self.overlay_rotate_submenu_open = false;
+        self.overlay_text_focused = false;
+        self.overlay_snap_guides_x.clear();
+        self.overlay_snap_guides_y.clear();
+        self.clear_background_brush();
+        self.preview_img = make_proxy(&self.base_img, 2000);
+        self.invalidate_retouch_mask();
+        self.refresh_preview_texture();
+        self.fit_to_screen();
+        self.single_dirty = false;
+        self.set_toast("Reverted to original");
+    }
+
     fn apply_watermark(&mut self) {
         use ab_glyph::{FontRef, PxScale};
         use image::Rgba;
@@ -5555,24 +5593,14 @@ impl PhotosApp {
 
     fn draw_batch_tab_icon(&self, rect: Rect, tab: BatchTab, color: Color) {
         let editor_tab = match tab {
-            BatchTab::Crop => Some(SideTab::Crop),
-            BatchTab::Adjust => Some(SideTab::Adjust),
-            BatchTab::Effects => Some(SideTab::Effects),
-            BatchTab::Transformations => Some(SideTab::Transformations),
-            BatchTab::Watermark => Some(SideTab::Markup),
-            BatchTab::Background => Some(SideTab::Background),
-            BatchTab::Save => None,
+            BatchTab::Crop => SideTab::Crop,
+            BatchTab::Adjust => SideTab::Adjust,
+            BatchTab::Effects => SideTab::Effects,
+            BatchTab::Transformations => SideTab::Transformations,
+            BatchTab::Watermark => SideTab::Markup,
+            BatchTab::Background => SideTab::Background,
         };
-        if let Some(editor_tab) = editor_tab {
-            self.draw_side_tab_icon(rect, editor_tab, color);
-            return;
-        }
-
-        let cx = rect.x + rect.w * 0.5;
-        let cy = rect.y + rect.h * 0.5;
-        draw_rectangle_lines(cx - 9.0, cy - 8.0, 18.0, 16.0, 1.8, color);
-        draw_line(cx - 5.0, cy - 8.0, cx - 5.0, cy - 3.0, 1.5, color);
-        draw_rectangle_lines(cx - 4.0, cy + 1.0, 8.0, 6.0, 1.5, color);
+        self.draw_side_tab_icon(rect, editor_tab, color);
     }
 
     fn draw_shortcut_tooltip(&self, rect: Rect, label: &str, action: ShortcutAction) {
@@ -5822,6 +5850,39 @@ impl PhotosApp {
         hovered && is_mouse_button_pressed(MouseButton::Left)
     }
 
+    fn anim_float(&self, key: u64, target: f32, speed: f32) -> f32 {
+        let dt = get_frame_time().clamp(0.0, 0.05);
+        let alpha = 1.0 - (-speed * dt).exp();
+        let mut map = self.ui_anim.borrow_mut();
+        let entry = map.entry(key).or_insert(target);
+        if (*entry - target).abs() < 0.001 {
+            *entry = target;
+        } else {
+            *entry += (target - *entry) * alpha;
+        }
+        *entry
+    }
+
+    fn anim_key(tag: &str, labels: &[&str]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        tag.hash(&mut hasher);
+        for l in labels {
+            l.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    fn anim_color(a: Color, b: Color, t: f32) -> Color {
+        let t = t.clamp(0.0, 1.0);
+        Color::new(
+            a.r + (b.r - a.r) * t,
+            a.g + (b.g - a.g) * t,
+            a.b + (b.b - a.b) * t,
+            a.a + (b.a - a.a) * t,
+        )
+    }
+
     fn segmented_bar(&self, rect: Rect, labels: &[&str], active_idx: usize) -> Option<usize> {
         let pal = &self.palette;
         let r = (rect.h * 0.48).clamp(8.0, 16.0);
@@ -5836,23 +5897,46 @@ impl PhotosApp {
         let m = vec2(mouse_position().0, mouse_position().1);
         let mut clicked = None;
 
+        // Smoothly sliding active pill indicator across tabs
+        let anim_pos = self.anim_float(
+            Self::anim_key("seg", labels),
+            active_idx.min(n - 1) as f32,
+            16.5,
+        );
+        let pill_rect = Rect::new(
+            rect.x + pad + anim_pos * seg_w,
+            rect.y + pad,
+            seg_w,
+            seg_h,
+        );
+
+        // Soft hover highlights behind the sliding active pill
+        for (i, _) in labels.iter().enumerate() {
+            let sr = Rect::new(rect.x + pad + i as f32 * seg_w, rect.y + pad, seg_w, seg_h);
+            let hovered = !self.ui_blocked && sr.contains(m);
+            let hov_t = self.anim_float(
+                Self::anim_key("seg_hov", &[labels[i], &i.to_string(), &labels.len().to_string()]),
+                if hovered && i != active_idx { 1.0 } else { 0.0 },
+                14.0,
+            );
+            if hov_t > 0.01 {
+                let mut hc = pal.btn_hover;
+                hc.a *= hov_t;
+                draw_rounded_rect(sr, seg_r, hc);
+            }
+        }
+
+        // Draw the sliding active pill
+        draw_rounded_rect(pill_rect, seg_r, pal.btn_active);
+        draw_rounded_rect_lines(pill_rect, seg_r, 1.0, pal.accent_border);
+
         for (i, lbl) in labels.iter().enumerate() {
             let sr = Rect::new(rect.x + pad + i as f32 * seg_w, rect.y + pad, seg_w, seg_h);
-            let active = i == active_idx;
             let hovered = !self.ui_blocked && sr.contains(m);
-            if active {
-                draw_rounded_rect(sr, seg_r, pal.btn_active);
-                draw_rounded_rect_lines(sr, seg_r, 1.0, pal.accent_border);
-            } else if hovered {
-                draw_rounded_rect(sr, seg_r, pal.btn_hover);
-            }
-
+            let dist = (anim_pos - i as f32).abs();
+            let active_t = (1.0 - dist).clamp(0.0, 1.0);
             let dims = measure_text(lbl, self.ui_font.as_ref(), 12, 1.0);
-            let col = if active {
-                pal.text_primary
-            } else {
-                pal.text_muted
-            };
+            let col = Self::anim_color(pal.text_muted, pal.text_primary, active_t);
             self.text(
                 lbl,
                 sr.x + (sr.w - dims.width) * 0.5,
@@ -5885,25 +5969,20 @@ impl PhotosApp {
         let m = vec2(mouse_position().0, mouse_position().1);
         let hovered = !self.ui_blocked && Rect::new(rect.x, rect.y, rect.w, rect.h).contains(m);
 
-        let track_col = if *val {
-            pal.accent_bright
-        } else {
-            pal.track_bg
-        };
-        draw_rounded_rect(track, sh * 0.5, track_col);
-        draw_rounded_rect_lines(
-            track,
-            sh * 0.5,
-            1.0,
-            if *val { pal.accent_border } else { pal.border },
+        let t = self.anim_float(
+            Self::anim_key("toggle", &[label]),
+            if *val { 1.0 } else { 0.0 },
+            18.0,
         );
+        let track_col = Self::anim_color(pal.track_bg, pal.accent_bright, t);
+        let border_col = Self::anim_color(pal.border, pal.accent_border, t);
+        draw_rounded_rect(track, sh * 0.5, track_col);
+        draw_rounded_rect_lines(track, sh * 0.5, 1.0, border_col);
 
         let knob_r = 8.5;
-        let kx = if *val {
-            sx + sw - sh * 0.5
-        } else {
-            sx + sh * 0.5
-        };
+        let kx_off = sx + sh * 0.5;
+        let kx_on = sx + sw - sh * 0.5;
+        let kx = kx_off + (kx_on - kx_off) * t;
         let ky = sy + sh * 0.5;
         draw_circle(kx, ky + 1.0, knob_r, Color::from_rgba(0, 0, 0, 65));
         draw_circle(kx, ky, knob_r, WHITE);
@@ -5913,6 +5992,38 @@ impl PhotosApp {
             return true;
         }
         false
+    }
+
+    fn draw_toast_pill(&mut self, center_x: f32, base_y: f32) {
+        let Some((msg, until)) = self.toast.clone() else {
+            return;
+        };
+        let now = get_time();
+        let rem = until - now;
+        if rem <= 0.0 {
+            self.toast = None;
+            return;
+        }
+        let elapsed = (2.8 - rem).max(0.0);
+        let fade_in = (elapsed / 0.22).clamp(0.0, 1.0);
+        let fade_out = (rem / 0.35).clamp(0.0, 1.0);
+        let ease_in = 1.0 - (1.0 - fade_in).powi(3);
+        let alpha = (ease_in * fade_out).clamp(0.0, 1.0) as f32;
+        let slide_y = (1.0 - ease_in as f32) * 14.0;
+
+        let tw = measure_text(&msg, self.ui_font.as_ref(), 13, 1.0).width + 36.0;
+        let pill_w = tw.max(180.0);
+        let pill = Rect::new(center_x - pill_w * 0.5, base_y + slide_y, pill_w, 34.0);
+        let mut panel_bg = self.palette.panel_bg;
+        panel_bg.a *= alpha;
+        let mut border = self.palette.border;
+        border.a *= alpha;
+        let mut text_col = self.palette.text_primary;
+        text_col.a *= alpha;
+        draw_rounded_rect(pill, 17.0, panel_bg);
+        draw_rounded_rect_lines(pill, 17.0, 1.0, border);
+        let mw = measure_text(&msg, self.ui_font.as_ref(), 13, 1.0).width;
+        self.text(&msg, pill.x + (pill.w - mw) * 0.5, pill.y + 21.0, 13.0, text_col);
     }
 
     fn slider(&mut self, rect: Rect, label: &str, val: &mut f32, min_v: f32, max_v: f32) -> bool {
@@ -8029,30 +8140,7 @@ impl PhotosApp {
             self.draw_collage_sidebar();
             self.draw_collage_bottom_bar();
 
-            if let Some((ref msg, until)) = self.toast {
-                if get_time() < until {
-                    let cw = screen_width() - 386.0;
-                    let tw = measure_text(msg, self.ui_font.as_ref(), 13, 1.0).width + 36.0;
-                    let pill_w = tw.max(180.0);
-                    let pill = Rect::new(
-                        cw * 0.5 - pill_w * 0.5,
-                        screen_height() - 104.0,
-                        pill_w,
-                        34.0,
-                    );
-                    draw_glass_panel(pill, 17.0, &self.palette, false);
-                    let mw = measure_text(msg, self.ui_font.as_ref(), 13, 1.0).width;
-                    self.text(
-                        msg,
-                        pill.x + (pill.w - mw) * 0.5,
-                        pill.y + 21.0,
-                        13.0,
-                        self.palette.text_primary,
-                    );
-                } else {
-                    self.toast = None;
-                }
-            }
+            self.draw_toast_pill((screen_width() - 386.0) * 0.5, screen_height() - 104.0);
             self.draw_library_options_popup();
             if self.show_settings {
                 self.ui_blocked = self.show_quit_confirm;
@@ -8081,30 +8169,7 @@ impl PhotosApp {
             self.draw_combine_sidebar();
             self.draw_combine_bottom_bar();
 
-            if let Some((ref msg, until)) = self.toast {
-                if get_time() < until {
-                    let cw = screen_width() - 386.0;
-                    let tw = measure_text(msg, self.ui_font.as_ref(), 13, 1.0).width + 36.0;
-                    let pill_w = tw.max(180.0);
-                    let pill = Rect::new(
-                        cw * 0.5 - pill_w * 0.5,
-                        screen_height() - 104.0,
-                        pill_w,
-                        34.0,
-                    );
-                    draw_glass_panel(pill, 17.0, &self.palette, false);
-                    let mw = measure_text(msg, self.ui_font.as_ref(), 13, 1.0).width;
-                    self.text(
-                        msg,
-                        pill.x + (pill.w - mw) * 0.5,
-                        pill.y + 21.0,
-                        13.0,
-                        self.palette.text_primary,
-                    );
-                } else {
-                    self.toast = None;
-                }
-            }
+            self.draw_toast_pill((screen_width() - 386.0) * 0.5, screen_height() - 104.0);
             self.draw_library_options_popup();
             if self.show_settings {
                 self.ui_blocked = self.show_quit_confirm;
@@ -8171,30 +8236,7 @@ impl PhotosApp {
                 }
             }
 
-            if let Some((ref msg, until)) = self.toast {
-                if get_time() < until {
-                    let cw = screen_width() - 386.0;
-                    let tw = measure_text(msg, self.ui_font.as_ref(), 13, 1.0).width + 36.0;
-                    let pill_w = tw.max(180.0);
-                    let pill = Rect::new(
-                        cw * 0.5 - pill_w * 0.5,
-                        screen_height() - 104.0,
-                        pill_w,
-                        34.0,
-                    );
-                    draw_glass_panel(pill, 17.0, &self.palette, false);
-                    let mw = measure_text(msg, self.ui_font.as_ref(), 13, 1.0).width;
-                    self.text(
-                        msg,
-                        pill.x + (pill.w - mw) * 0.5,
-                        pill.y + 21.0,
-                        13.0,
-                        self.palette.text_primary,
-                    );
-                } else {
-                    self.toast = None;
-                }
-            }
+            self.draw_toast_pill((screen_width() - 386.0) * 0.5, screen_height() - 104.0);
             self.draw_library_options_popup();
             if self.show_settings {
                 self.ui_blocked = self.show_quit_confirm;
@@ -8239,7 +8281,9 @@ impl PhotosApp {
         }
 
         if shortcuts_enabled {
-            if self.shortcut_pressed(ShortcutAction::SwitchToEdit) {
+            if self.shortcut_pressed(ShortcutAction::SwitchToView) {
+                self.switch_editor_mode(EditorMode::Viewer);
+            } else if self.shortcut_pressed(ShortcutAction::SwitchToEdit) {
                 self.switch_editor_mode(EditorMode::Single);
             } else if self.shortcut_pressed(ShortcutAction::SwitchToBatch) {
                 self.switch_editor_mode(EditorMode::Batch);
@@ -8273,6 +8317,26 @@ impl PhotosApp {
             } else if self.shortcut_pressed(ShortcutAction::Redo) && self.mode == EditorMode::Single
             {
                 self.redo_photo_edit();
+            } else if self.shortcut_pressed(ShortcutAction::RevertOriginal)
+                && self.mode == EditorMode::Single
+                && self.edit_has_image
+            {
+                self.revert_to_original();
+            } else if self.shortcut_pressed(ShortcutAction::RunOcr)
+                && self.mode == EditorMode::Viewer
+            {
+                if !self.ocr_busy && self.ocr_rx.is_none() {
+                    self.ocr_busy = true;
+                    self.ocr_panel_open = true;
+                    self.ocr_text = "Extracting text...".to_string();
+                    self.ocr_rx = Some(spawn_ocr_task(self.base_img.clone()));
+                } else {
+                    self.ocr_panel_open = !self.ocr_panel_open;
+                }
+            } else if self.shortcut_pressed(ShortcutAction::OpenSettings) {
+                self.show_settings = true;
+                self.shortcut_capture = None;
+                self.shortcut_message = None;
             } else if self.shortcut_pressed(ShortcutAction::Copy) {
                 if self.mode == EditorMode::Combine {
                     self.copy_combine_image();
@@ -8380,6 +8444,9 @@ impl PhotosApp {
                 }
             } else if self.shortcut_pressed(ShortcutAction::ZoomOut) {
                 self.zoom = (self.zoom / 1.2).clamp(0.1, 8.0);
+            } else if self.shortcut_pressed(ShortcutAction::ZoomActual) {
+                self.zoom = 1.0;
+                self.pan = Vec2::ZERO;
             } else if self.shortcut_pressed(ShortcutAction::FitToScreen) {
                 self.fit_to_screen();
             } else if self.shortcut_pressed(ShortcutAction::ToggleSlideshow) {
@@ -8388,6 +8455,27 @@ impl PhotosApp {
                 self.show_filmstrip = !self.show_filmstrip;
             } else if self.shortcut_pressed(ShortcutAction::ToggleLibrary) {
                 self.library_open = !self.library_open;
+            } else if self.shortcut_pressed(ShortcutAction::ToggleGrid) {
+                self.canvas_grid_mode = (self.canvas_grid_mode + 1) % 9;
+                let msg = match self.canvas_grid_mode {
+                    0 => "Grid: Off",
+                    1 => "Grid: Border",
+                    2 => "Grid: 2×2",
+                    3 => "Grid: 3×3 (Thirds)",
+                    4 => "Grid: 4×4",
+                    5 => "Grid: 6×6",
+                    6 => "Grid: Diagonals",
+                    7 => "Grid: Thirds + Diagonals",
+                    _ => "Grid: Golden Ratio + Diagonals",
+                };
+                self.set_toast(msg);
+            } else if self.shortcut_pressed(ShortcutAction::ToggleCanvasBackground) {
+                self.canvas_light_bg = !self.canvas_light_bg;
+                self.set_toast(if self.canvas_light_bg {
+                    "Canvas background: Light"
+                } else {
+                    "Canvas background: Dark"
+                });
             } else if self.shortcut_pressed(ShortcutAction::ToggleCheckerboard) {
                 self.settings.show_checkerboard = !self.settings.show_checkerboard;
                 self.settings.save();
@@ -8491,7 +8579,7 @@ impl PhotosApp {
         } else if screen_width() < 1100.0 {
             Rect::new(470.0, 17.0, 42.0, 28.0)
         } else {
-            Rect::new(510.0, 17.0, 54.0, 28.0)
+            Rect::new(552.0, 17.0, 32.0, 28.0)
         };
         let m = vec2(mouse_position().0, mouse_position().1);
         let compare_orig = self.edit_has_image
@@ -8506,7 +8594,6 @@ impl PhotosApp {
         if self.show_info && (self.mode != EditorMode::Single || self.edit_has_image) {
             self.draw_info_overlay();
         }
-        self.draw_library_panel();
         if self.layers_strip_width() > 0.0 {
             self.draw_layers_strip();
         }
@@ -8532,6 +8619,7 @@ impl PhotosApp {
             self.draw_bottom_bar();
         }
         self.draw_document_controls();
+        self.draw_library_panel();
         self.draw_library_options_popup();
         if self.show_settings {
             self.ui_blocked = self.show_quit_confirm;
@@ -8599,31 +8687,9 @@ impl PhotosApp {
              // Previously showed: "Refine the mask with Add/Remove, then erase" or "Brush over the object, then select its mask"
         }
 
-        if let Some((ref msg, until)) = self.toast {
-            if get_time() < until {
-                let left = self.canvas_left();
-                let cw = (self.canvas_right() - left).max(0.0);
-                let tw = measure_text(msg, self.ui_font.as_ref(), 13, 1.0).width + 36.0;
-                let pill_w = tw.max(180.0);
-                let pill = Rect::new(
-                    left + cw * 0.5 - pill_w * 0.5,
-                    screen_height() - 94.0,
-                    pill_w,
-                    34.0,
-                );
-                draw_glass_panel(pill, 17.0, &self.palette, false);
-                let mw = measure_text(msg, self.ui_font.as_ref(), 13, 1.0).width;
-                self.text(
-                    msg,
-                    pill.x + (pill.w - mw) * 0.5,
-                    pill.y + 21.0,
-                    13.0,
-                    self.palette.text_primary,
-                );
-            } else {
-                self.toast = None;
-            }
-        }
+        let left = self.canvas_left();
+        let cw = (self.canvas_right() - left).max(0.0);
+        self.draw_toast_pill(left + cw * 0.5, screen_height() - 94.0);
     }
 
     fn draw_topbar(&mut self, comparing: bool) {
@@ -9086,14 +9152,15 @@ impl PhotosApp {
                 }
                 self.draw_shortcut_tooltip(open_rect, "Open photo", ShortcutAction::OpenPhoto);
                 x += open_w + 4.0;
-                if self.button(Rect::new(x, 17.0, revert_w, 28.0), "Revert", false, false)
-                    && self.edit_has_image
-                {
-                    self.adj = Adjustments::default();
-                    self.commit_base_change(self.original_img.clone());
-                    self.single_dirty = false;
-                    self.set_toast("Reverted to original");
+                let revert_rect = Rect::new(x, 17.0, revert_w, 28.0);
+                if self.button(revert_rect, "Revert", false, false) && self.edit_has_image {
+                    self.revert_to_original();
                 }
+                self.draw_shortcut_tooltip(
+                    revert_rect,
+                    "Revert to original",
+                    ShortcutAction::RevertOriginal,
+                );
                 x += revert_w + 4.0;
                 let undo_rect = Rect::new(x, 17.0, undo_w, 28.0);
                 if self.button(undo_rect, "Undo", false, false) && self.edit_has_image {
@@ -9163,10 +9230,7 @@ impl PhotosApp {
                         }
                         "Paste" if clicked => self.paste_clipboard_image(),
                         "Revert" if clicked && self.edit_has_image => {
-                            self.adj = Adjustments::default();
-                            self.commit_base_change(self.original_img.clone());
-                            self.single_dirty = false;
-                            self.set_toast("Reverted to original");
+                            self.revert_to_original();
                         }
                         "Undo" if clicked && self.edit_has_image => self.undo_photo_edit(),
                         "Redo" if clicked && self.edit_has_image => self.redo_photo_edit(),
@@ -9336,19 +9400,43 @@ impl PhotosApp {
             );
             self.draw_shortcut_tooltip(delete_rect, "Delete", ShortcutAction::DeletePhoto);
 
-            let more_rect = Rect::new(sw - 200.0, 17.0, 34.0, 28.0);
-            if self.button(more_rect, "...", self.viewer_menu_open, false) {
+            let more_rect = Rect::new(sw - 126.0, 17.0, 32.0, 28.0);
+            if self.button(more_rect, "", self.viewer_menu_open, false) {
                 self.viewer_menu_open = !self.viewer_menu_open;
             }
+            draw_more_icon(
+                more_rect.x + 16.0,
+                more_rect.y + 14.0,
+                16.0,
+                self.palette.text_primary,
+            );
             self.draw_icon_tooltip(more_rect, "More options");
-            if self.button(
-                Rect::new(sw - 156.0, 17.0, 58.0, 28.0),
-                if self.fullscreen { "Window" } else { "Full" },
-                self.fullscreen,
-                false,
-            ) {
+
+            let full_rect = Rect::new(sw - 88.0, 17.0, 32.0, 28.0);
+            if self.button(full_rect, "", self.fullscreen, false) {
                 self.toggle_fullscreen();
             }
+            draw_fullscreen_icon(
+                full_rect.x + 16.0,
+                full_rect.y + 14.0,
+                16.0,
+                self.fullscreen,
+                if self.fullscreen {
+                    self.palette.accent_bright
+                } else {
+                    self.palette.text_primary
+                },
+            );
+            self.draw_shortcut_tooltip(
+                full_rect,
+                if self.fullscreen {
+                    "Exit full screen"
+                } else {
+                    "Full screen"
+                },
+                ShortcutAction::ToggleFullscreen,
+            );
+
             let gear_rect = Rect::new(sw - 50.0, 17.0, 30.0, 28.0);
             if self.button(gear_rect, "", self.show_settings, false) {
                 self.show_settings = !self.show_settings;
@@ -9359,34 +9447,56 @@ impl PhotosApp {
                 8.0,
                 self.palette.text_primary,
             );
+            self.draw_shortcut_tooltip(gear_rect, "Settings", ShortcutAction::OpenSettings);
             self.draw_viewer_more_menu(more_rect);
             return;
         }
 
         if self.mode == EditorMode::Collage {
-            if self.button(
-                Rect::new(408.0, 17.0, 86.0, 28.0),
-                "Add Files...",
-                false,
-                false,
-            ) {
+            let bw = 32.0;
+            let bh = 28.0;
+            let bgap = 4.0;
+            let ic = self.palette.text_primary;
+            let primary_ic = if is_bright_color(self.palette.accent) {
+                Color::from_rgba(24, 24, 28, 255)
+            } else {
+                WHITE
+            };
+            let mut lx = 408.0;
+
+            let add_rect = Rect::new(lx, 17.0, bw, bh);
+            if self.button(add_rect, "", false, false) {
                 let files = open_multiple_images_dialog();
                 self.add_collage_files(files);
             }
-            if self.button(Rect::new(500.0, 17.0, 74.0, 28.0), "+ Folder", false, false) {
+            draw_add_files_icon(add_rect.x + bw * 0.5, add_rect.y + bh * 0.5, 16.0, ic);
+            self.draw_icon_tooltip(add_rect, "Add files");
+            lx += bw + bgap;
+
+            let folder_rect = Rect::new(lx, 17.0, bw, bh);
+            if self.button(folder_rect, "", false, false) {
                 let files = self.folder_images.clone();
                 self.add_collage_files(files);
             }
-            if self.button(Rect::new(580.0, 17.0, 54.0, 28.0), "Clear", false, false) {
+            draw_add_folder_icon(folder_rect.x + bw * 0.5, folder_rect.y + bh * 0.5, 16.0, ic);
+            self.draw_icon_tooltip(folder_rect, "Add current folder");
+            lx += bw + bgap;
+
+            let clear_rect = Rect::new(lx, 17.0, bw, bh);
+            if self.button(clear_rect, "", false, false) {
                 self.clear_collage();
             }
+            draw_trash_icon(clear_rect.x + bw * 0.5, clear_rect.y + bh * 0.5, 16.0, ic);
+            self.draw_icon_tooltip(clear_rect, "Clear collage");
+            lx += bw + bgap;
+
             let title = format!(
                 "Collage  ({} slots  |  {:.0}x{:.0})",
                 self.collage_count, self.collage_out_w, self.collage_out_h
             );
-            let title_left = 644.0;
-            let title_right = sw - 236.0;
-            let title_width = (title_right - title_left - 12.0).max(0.0);
+            let title_left = lx + 8.0;
+            let title_right = sw - 134.0;
+            let title_width = (title_right - title_left).max(0.0);
             let title = self.fit_text_to_width(&title, title_width, 14);
             let t_w = measure_text(&title, self.ui_font.as_ref(), 14, 1.0).width;
             self.text(
@@ -9398,22 +9508,38 @@ impl PhotosApp {
             );
 
             let copying = self.collage_copy_rx.is_some();
-            let copy_rect = Rect::new(sw - 224.0, 17.0, 58.0, 28.0);
-            if self.button(
-                copy_rect,
-                if copying { "Copying" } else { "Copy" },
-                copying,
-                false,
-            ) && !copying
-            {
+            let copy_rect = Rect::new(sw - 50.0 - (bw + bgap) * 2.0, 17.0, bw, bh);
+            if self.button(copy_rect, "", copying, false) && !copying {
                 self.copy_collage_image();
             }
-            self.draw_shortcut_tooltip(copy_rect, "Copy collage", ShortcutAction::Copy);
-            let save_collage_rect = Rect::new(sw - 160.0, 17.0, 102.0, 28.0);
-            if self.button(save_collage_rect, "Save Collage", false, true) {
+            draw_copy_icon(
+                copy_rect.x + bw * 0.5,
+                copy_rect.y + bh * 0.5,
+                16.0,
+                if copying {
+                    self.palette.accent_bright
+                } else {
+                    ic
+                },
+            );
+            self.draw_shortcut_tooltip(
+                copy_rect,
+                if copying { "Copying collage..." } else { "Copy collage" },
+                ShortcutAction::Copy,
+            );
+
+            let save_collage_rect = Rect::new(sw - 50.0 - (bw + bgap), 17.0, bw, bh);
+            if self.button(save_collage_rect, "", false, true) {
                 self.save_collage_image();
             }
+            draw_save_icon(
+                save_collage_rect.x + bw * 0.5,
+                save_collage_rect.y + bh * 0.5,
+                15.0,
+                primary_ic,
+            );
             self.draw_shortcut_tooltip(save_collage_rect, "Save collage", ShortcutAction::Save);
+
             let gear_rect = Rect::new(sw - 50.0, 17.0, 30.0, 28.0);
             if self.button(gear_rect, "", self.show_settings, false) {
                 self.show_settings = !self.show_settings;
@@ -9424,34 +9550,56 @@ impl PhotosApp {
                 8.0,
                 self.palette.text_primary,
             );
+            self.draw_shortcut_tooltip(gear_rect, "Settings", ShortcutAction::OpenSettings);
             return;
         }
 
         if self.mode == EditorMode::Combine {
-            if self.button(
-                Rect::new(408.0, 17.0, 86.0, 28.0),
-                "Add Files...",
-                false,
-                false,
-            ) {
+            let bw = 32.0;
+            let bh = 28.0;
+            let bgap = 4.0;
+            let ic = self.palette.text_primary;
+            let primary_ic = if is_bright_color(self.palette.accent) {
+                Color::from_rgba(24, 24, 28, 255)
+            } else {
+                WHITE
+            };
+            let mut lx = 408.0;
+
+            let add_rect = Rect::new(lx, 17.0, bw, bh);
+            if self.button(add_rect, "", false, false) {
                 let files = open_multiple_images_dialog();
                 self.add_combine_files(files);
             }
-            if self.button(Rect::new(500.0, 17.0, 74.0, 28.0), "+ Folder", false, false) {
+            draw_add_files_icon(add_rect.x + bw * 0.5, add_rect.y + bh * 0.5, 16.0, ic);
+            self.draw_icon_tooltip(add_rect, "Add files");
+            lx += bw + bgap;
+
+            let folder_rect = Rect::new(lx, 17.0, bw, bh);
+            if self.button(folder_rect, "", false, false) {
                 let files = self.folder_images.clone();
                 self.add_combine_files(files);
             }
-            if self.button(Rect::new(580.0, 17.0, 54.0, 28.0), "Clear", false, false) {
+            draw_add_folder_icon(folder_rect.x + bw * 0.5, folder_rect.y + bh * 0.5, 16.0, ic);
+            self.draw_icon_tooltip(folder_rect, "Add current folder");
+            lx += bw + bgap;
+
+            let clear_rect = Rect::new(lx, 17.0, bw, bh);
+            if self.button(clear_rect, "", false, false) {
                 self.combine_files.clear();
                 self.combine_selected_idx = 0;
                 self.combine_selected_files.clear();
                 self.combine_selection_anchor = None;
                 self.combine_preview_tex = None;
             }
+            draw_trash_icon(clear_rect.x + bw * 0.5, clear_rect.y + bh * 0.5, 16.0, ic);
+            self.draw_icon_tooltip(clear_rect, "Clear combine");
+            lx += bw + bgap;
+
             let title = format!("Combine  ({} photos)", self.combine_files.len());
-            let title_left = 644.0;
-            let title_right = sw - 236.0;
-            let title_width = (title_right - title_left - 12.0).max(0.0);
+            let title_left = lx + 8.0;
+            let title_right = sw - 134.0;
+            let title_width = (title_right - title_left).max(0.0);
             let title = self.fit_text_to_width(&title, title_width, 14);
             let t_w = measure_text(&title, self.ui_font.as_ref(), 14, 1.0).width;
             self.text(
@@ -9463,22 +9611,38 @@ impl PhotosApp {
             );
 
             let copying = self.combine_copy_rx.is_some();
-            let copy_rect = Rect::new(sw - 224.0, 17.0, 58.0, 28.0);
-            if self.button(
-                copy_rect,
-                if copying { "Copying" } else { "Copy" },
-                copying,
-                false,
-            ) && !copying
-            {
+            let copy_rect = Rect::new(sw - 50.0 - (bw + bgap) * 2.0, 17.0, bw, bh);
+            if self.button(copy_rect, "", copying, false) && !copying {
                 self.copy_combine_image();
             }
-            self.draw_shortcut_tooltip(copy_rect, "Copy combined", ShortcutAction::Copy);
-            let save_combine_rect = Rect::new(sw - 160.0, 17.0, 102.0, 28.0);
-            if self.button(save_combine_rect, "Save Combine", false, true) {
+            draw_copy_icon(
+                copy_rect.x + bw * 0.5,
+                copy_rect.y + bh * 0.5,
+                16.0,
+                if copying {
+                    self.palette.accent_bright
+                } else {
+                    ic
+                },
+            );
+            self.draw_shortcut_tooltip(
+                copy_rect,
+                if copying { "Copying combined..." } else { "Copy combined" },
+                ShortcutAction::Copy,
+            );
+
+            let save_combine_rect = Rect::new(sw - 50.0 - (bw + bgap), 17.0, bw, bh);
+            if self.button(save_combine_rect, "", false, true) {
                 self.save_combine_image();
             }
+            draw_save_icon(
+                save_combine_rect.x + bw * 0.5,
+                save_combine_rect.y + bh * 0.5,
+                15.0,
+                primary_ic,
+            );
             self.draw_shortcut_tooltip(save_combine_rect, "Save combine", ShortcutAction::Save);
+
             let gear_rect = Rect::new(sw - 50.0, 17.0, 30.0, 28.0);
             if self.button(gear_rect, "", self.show_settings, false) {
                 self.show_settings = !self.show_settings;
@@ -9489,24 +9653,42 @@ impl PhotosApp {
                 8.0,
                 self.palette.text_primary,
             );
+            self.draw_shortcut_tooltip(gear_rect, "Settings", ShortcutAction::OpenSettings);
             return;
         }
 
         if self.mode == EditorMode::Batch {
-            if self.button(
-                Rect::new(408.0, 17.0, 86.0, 28.0),
-                "Add Files...",
-                false,
-                false,
-            ) {
+            let bw = 32.0;
+            let bh = 28.0;
+            let bgap = 4.0;
+            let ic = self.palette.text_primary;
+            let primary_ic = if is_bright_color(self.palette.accent) {
+                Color::from_rgba(24, 24, 28, 255)
+            } else {
+                WHITE
+            };
+            let mut lx = 408.0;
+
+            let add_rect = Rect::new(lx, 17.0, bw, bh);
+            if self.button(add_rect, "", false, false) {
                 let files = open_multiple_images_dialog();
                 self.add_batch_files(files);
             }
-            if self.button(Rect::new(500.0, 17.0, 74.0, 28.0), "+ Folder", false, false) {
+            draw_add_files_icon(add_rect.x + bw * 0.5, add_rect.y + bh * 0.5, 16.0, ic);
+            self.draw_icon_tooltip(add_rect, "Add files");
+            lx += bw + bgap;
+
+            let folder_rect = Rect::new(lx, 17.0, bw, bh);
+            if self.button(folder_rect, "", false, false) {
                 let files = self.folder_images.clone();
                 self.add_batch_files(files);
             }
-            if self.button(Rect::new(580.0, 17.0, 54.0, 28.0), "Clear", false, false) {
+            draw_add_folder_icon(folder_rect.x + bw * 0.5, folder_rect.y + bh * 0.5, 16.0, ic);
+            self.draw_icon_tooltip(folder_rect, "Add current folder");
+            lx += bw + bgap;
+
+            let clear_rect = Rect::new(lx, 17.0, bw, bh);
+            if self.button(clear_rect, "", false, false) {
                 self.batch_files.clear();
                 self.batch_selected_files.clear();
                 self.batch_selection_anchor = None;
@@ -9515,10 +9697,14 @@ impl PhotosApp {
                 self.batch_preview_src = None;
                 self.batch_preview_tex = None;
             }
+            draw_trash_icon(clear_rect.x + bw * 0.5, clear_rect.y + bh * 0.5, 16.0, ic);
+            self.draw_icon_tooltip(clear_rect, "Clear batch");
+            lx += bw + bgap;
+
             let title = format!("Batch Edit  ({} photos)", self.batch_files.len());
-            let title_left = 644.0;
-            let title_right = sw - 176.0;
-            let title_width = (title_right - title_left - 12.0).max(0.0);
+            let title_left = lx + 8.0;
+            let title_right = sw - 98.0;
+            let title_width = (title_right - title_left).max(0.0);
             let title = self.fit_text_to_width(&title, title_width, 14);
             let t_w = measure_text(&title, self.ui_font.as_ref(), 14, 1.0).width;
             self.text(
@@ -9530,15 +9716,22 @@ impl PhotosApp {
             );
 
             let busy = self.batch_rx.is_some();
-            if self.button(
-                Rect::new(sw - 160.0, 17.0, 102.0, 28.0),
-                "Export Batch",
-                false,
-                true,
-            ) && !busy
-            {
+            let export_rect = Rect::new(sw - 50.0 - (bw + bgap), 17.0, bw, bh);
+            if self.button(export_rect, "", busy, true) && !busy {
                 self.open_batch_save_dialog();
             }
+            draw_export_icon(
+                export_rect.x + bw * 0.5,
+                export_rect.y + bh * 0.5,
+                16.0,
+                primary_ic,
+            );
+            self.draw_shortcut_tooltip(
+                export_rect,
+                if busy { "Exporting batch..." } else { "Export batch" },
+                ShortcutAction::ExportBatch,
+            );
+
             let gear_rect = Rect::new(sw - 50.0, 17.0, 30.0, 28.0);
             if self.button(gear_rect, "", self.show_settings, false) {
                 self.show_settings = !self.show_settings;
@@ -9549,33 +9742,86 @@ impl PhotosApp {
                 8.0,
                 self.palette.text_primary,
             );
+            self.draw_shortcut_tooltip(gear_rect, "Settings", ShortcutAction::OpenSettings);
             return;
         }
 
-        if self.button(Rect::new(408.0, 17.0, 68.0, 28.0), "Open...", false, false) {
+        let bw = 32.0;
+        let bh = 28.0;
+        let bgap = 4.0;
+        let ic = self.palette.text_primary;
+        let mut lx = 408.0;
+
+        let open_rect = Rect::new(lx, 17.0, bw, bh);
+        if self.button(open_rect, "", false, false) {
             if let Some(p) = open_image_dialog() {
                 self.start_load_photo(p);
             }
         }
-        if self.button(Rect::new(480.0, 17.0, 60.0, 28.0), "Revert", false, false) {
-            self.adj = Adjustments::default();
-            self.commit_base_change(self.original_img.clone());
-            self.single_dirty = false;
-            self.set_toast("Reverted to original");
+        draw_folder_open_icon(open_rect.x + bw * 0.5, open_rect.y + bh * 0.5, 16.0, ic);
+        self.draw_shortcut_tooltip(open_rect, "Open photo", ShortcutAction::OpenPhoto);
+        lx += bw + bgap;
+
+        let revert_rect = Rect::new(lx, 17.0, bw, bh);
+        if self.button(revert_rect, "", false, false) {
+            self.revert_to_original();
         }
-        let undo_rect = Rect::new(544.0, 17.0, 52.0, 28.0);
-        if self.button(undo_rect, "Undo", false, false) {
+        draw_rotate_icon(
+            revert_rect.x + bw * 0.5,
+            revert_rect.y + bh * 0.5,
+            15.0,
+            false,
+            ic,
+        );
+        self.draw_shortcut_tooltip(
+            revert_rect,
+            "Revert to original",
+            ShortcutAction::RevertOriginal,
+        );
+        lx += bw + bgap;
+
+        let undo_rect = Rect::new(lx, 17.0, bw, bh);
+        if self.button(undo_rect, "", false, false) {
             self.undo_photo_edit();
         }
+        draw_undo_redo_icon(
+            undo_rect.x + bw * 0.5,
+            undo_rect.y + bh * 0.5,
+            15.0,
+            false,
+            ic,
+        );
         self.draw_shortcut_tooltip(undo_rect, "Undo", ShortcutAction::Undo);
-        let redo_rect = Rect::new(600.0, 17.0, 52.0, 28.0);
-        if self.button(redo_rect, "Redo", false, false) {
+        lx += bw + bgap;
+
+        let redo_rect = Rect::new(lx, 17.0, bw, bh);
+        if self.button(redo_rect, "", false, false) {
             self.redo_photo_edit();
         }
+        draw_undo_redo_icon(
+            redo_rect.x + bw * 0.5,
+            redo_rect.y + bh * 0.5,
+            15.0,
+            true,
+            ic,
+        );
         self.draw_shortcut_tooltip(redo_rect, "Redo", ShortcutAction::Redo);
+        lx += bw + bgap;
 
-        let cmp_rect = Rect::new(656.0, 17.0, 68.0, 28.0);
-        let _ = self.button(cmp_rect, "Compare", comparing, false);
+        let cmp_rect = Rect::new(lx, 17.0, bw, bh);
+        let _ = self.button(cmp_rect, "", comparing, false);
+        draw_compare_icon(
+            cmp_rect.x + bw * 0.5,
+            cmp_rect.y + bh * 0.5,
+            16.0,
+            if comparing {
+                self.palette.accent_bright
+            } else {
+                ic
+            },
+        );
+        self.draw_icon_tooltip(cmp_rect, "Hold to compare with original");
+        lx += bw + bgap;
 
         let title = self
             .current_path
@@ -9583,53 +9829,94 @@ impl PhotosApp {
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
             .unwrap_or("Rust Photos Studio");
-        let title_left = 732.0;
-        let title_right = sw - 442.0;
-        let title_width = (title_right - title_left - 12.0).max(0.0);
+        let right_group_start = sw - (50.0 + (bw + bgap) * 5.0);
+        let title_left = lx + 8.0;
+        let title_right = right_group_start - 10.0;
+        let title_width = (title_right - title_left).max(0.0);
         let title = self.fit_text_to_width(title, title_width, 14);
         let t_w = measure_text(&title, self.ui_font.as_ref(), 14, 1.0).width;
         let title_x = title_left + (title_width - t_w) * 0.5;
         self.text(&title, title_x, 36.0, 14.0, self.palette.text_primary);
 
-        if self.button(
-            Rect::new(sw - 428.0, 17.0, 54.0, 28.0),
-            "Info",
-            self.show_info,
-            false,
-        ) {
-            self.show_info = !self.show_info;
-        }
-        if self.button(
-            Rect::new(sw - 368.0, 17.0, 56.0, 28.0),
-            "Print",
-            false,
-            false,
-        ) {
-            self.print_current_photo();
-        }
-        if self.button(
-            Rect::new(sw - 306.0, 17.0, 68.0, 28.0),
-            "Copy",
-            false,
-            false,
-        ) {
-            self.copy_edited_photo();
-        }
-        let save_as_rect = Rect::new(sw - 232.0, 17.0, 76.0, 28.0);
-        if self.button(save_as_rect, "Save As", false, false) {
-            let _ = self.save_photo_as();
-        }
-        self.draw_shortcut_tooltip(save_as_rect, "Save as", ShortcutAction::SaveAs);
-        let save_rect = Rect::new(sw - 150.0, 17.0, 92.0, 28.0);
-        if self.button(
-            save_rect,
-            if self.single_dirty { "Save *" } else { "Save" },
-            false,
-            true,
-        ) {
+        let mut rx = sw - 50.0 - (bw + bgap);
+        let save_rect = Rect::new(rx, 17.0, bw, bh);
+        if self.button(save_rect, "", false, true) {
             let _ = self.save_photo();
         }
-        self.draw_shortcut_tooltip(save_rect, "Save", ShortcutAction::Save);
+        draw_save_icon(
+            save_rect.x + bw * 0.5,
+            save_rect.y + bh * 0.5,
+            15.0,
+            if is_bright_color(self.palette.accent) {
+                Color::from_rgba(24, 24, 28, 255)
+            } else {
+                WHITE
+            },
+        );
+        if self.single_dirty {
+            draw_circle(
+                save_rect.x + bw - 6.0,
+                save_rect.y + 6.0,
+                3.0,
+                Color::from_rgba(255, 210, 90, 255),
+            );
+        }
+        self.draw_shortcut_tooltip(
+            save_rect,
+            if self.single_dirty {
+                "Save (unsaved changes)"
+            } else {
+                "Save"
+            },
+            ShortcutAction::Save,
+        );
+        rx -= bw + bgap;
+
+        let save_as_rect = Rect::new(rx, 17.0, bw, bh);
+        if self.button(save_as_rect, "", false, false) {
+            let _ = self.save_photo_as();
+        }
+        draw_save_as_icon(
+            save_as_rect.x + bw * 0.5,
+            save_as_rect.y + bh * 0.5,
+            15.0,
+            ic,
+        );
+        self.draw_shortcut_tooltip(save_as_rect, "Save as", ShortcutAction::SaveAs);
+        rx -= bw + bgap;
+
+        let copy_rect = Rect::new(rx, 17.0, bw, bh);
+        if self.button(copy_rect, "", false, false) {
+            self.copy_edited_photo();
+        }
+        draw_copy_icon(copy_rect.x + bw * 0.5, copy_rect.y + bh * 0.5, 16.0, ic);
+        self.draw_shortcut_tooltip(copy_rect, "Copy image", ShortcutAction::Copy);
+        rx -= bw + bgap;
+
+        let print_rect = Rect::new(rx, 17.0, bw, bh);
+        if self.button(print_rect, "", false, false) {
+            self.print_current_photo();
+        }
+        draw_print_icon(print_rect.x + bw * 0.5, print_rect.y + bh * 0.5, 16.0, ic);
+        self.draw_shortcut_tooltip(print_rect, "Print photo", ShortcutAction::Print);
+        rx -= bw + bgap;
+
+        let info_rect = Rect::new(rx, 17.0, bw, bh);
+        if self.button(info_rect, "", self.show_info, false) {
+            self.show_info = !self.show_info;
+        }
+        draw_info_icon(
+            info_rect.x + bw * 0.5,
+            info_rect.y + bh * 0.5,
+            16.0,
+            if self.show_info {
+                self.palette.accent_bright
+            } else {
+                ic
+            },
+        );
+        self.draw_shortcut_tooltip(info_rect, "Photo info", ShortcutAction::ToggleInfo);
+
         let gear_rect = Rect::new(sw - 50.0, 17.0, 30.0, 28.0);
         if self.button(gear_rect, "", self.show_settings, false) {
             self.show_settings = !self.show_settings;
@@ -9640,6 +9927,7 @@ impl PhotosApp {
             8.0,
             self.palette.text_primary,
         );
+        self.draw_shortcut_tooltip(gear_rect, "Settings", ShortcutAction::OpenSettings);
     }
 
     fn draw_viewer_more_menu(&mut self, anchor: Rect) {
@@ -9649,11 +9937,7 @@ impl PhotosApp {
 
         let mut items = vec![
             "Save As",
-            "Copy",
             "Copy as path",
-            "Rotate clockwise",
-            "Print",
-            "Delete",
             "Resize in Batch",
             if self.current_photo_is_favorite() {
                 "Remove Favorite"
@@ -9702,7 +9986,6 @@ impl PhotosApp {
                     "Save As" => {
                         let _ = self.save_photo_as();
                     }
-                    "Copy" => self.copy_edited_photo(),
                     "Copy as path" => {
                         if let Some(path) = self.current_path.as_ref() {
                             match copy_text_to_clipboard(&path.to_string_lossy()) {
@@ -9715,9 +9998,6 @@ impl PhotosApp {
                             self.set_toast("This photo does not have a file path");
                         }
                     }
-                    "Rotate clockwise" => self.rotate_current_photo(),
-                    "Print" => self.print_current_photo(),
-                    "Delete" => self.delete_current_photo(),
                     "Resize in Batch" => self.add_current_photo_to_batch_resize(),
                     "Add to Favorites" | "Remove Favorite" => self.toggle_current_photo_favorite(),
                     "Photo info" => self.show_info = !self.show_info,
@@ -10319,7 +10599,7 @@ impl PhotosApp {
             _ => "Grid: Golden Ratio + Diagonals",
         };
         if !self.grid_menu_open {
-            self.draw_icon_tooltip(grid_rect, grid_tip);
+            self.draw_shortcut_tooltip(grid_rect, grid_tip, ShortcutAction::ToggleGrid);
         }
 
         // 3×3 Grid preset picker popup (PhotoScape X style)
@@ -10495,13 +10775,14 @@ impl PhotosApp {
                 "Canvas background: Dark"
             });
         }
-        self.draw_icon_tooltip(
+        self.draw_shortcut_tooltip(
             bg_rect,
             if self.canvas_light_bg {
                 "Background: Light (click for Dark)"
             } else {
                 "Background: Dark (click for Light)"
             },
+            ShortcutAction::ToggleCanvasBackground,
         );
 
         // Responsive width: allow more space for upscaled dimensions
@@ -10531,8 +10812,10 @@ impl PhotosApp {
             let prev_cx = left_x + 12.0 + btn_radius;
             let prev_cy = btn_y;
             let prev_dist = ((m.0 - prev_cx).powi(2) + (m.1 - prev_cy).powi(2)).sqrt();
-            let prev_hovered =
-                prev_dist <= btn_radius && !self.ui_blocked && !self.library_options_open;
+            let prev_hovered = prev_dist <= btn_radius
+                && !self.ui_blocked
+                && !self.library_options_open
+                && !self.library_hover_open;
 
             // Draw circular button with glass effect
             draw_circle(
@@ -10800,7 +11083,7 @@ impl PhotosApp {
         let m = vec2(mouse_position().0, mouse_position().1);
         if !self.ui_blocked && hit.contains(m) && is_mouse_button_down(MouseButton::Left) {
             let nt = ((m.x - bar_x) / bar_w).clamp(0.0, 1.0);
-            z = 0.1 + nt * 3.9;
+            z = 0.1 + nt * 7.9;
             self.zoom = z;
         }
     }
