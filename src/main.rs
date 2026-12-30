@@ -2744,7 +2744,11 @@ struct PhotosApp {
     palette: GlassPalette,
     show_info: bool,
     exif_info: Vec<(String, String)>,
-    exif_rx: Option<Receiver<Vec<(String, String)>>>,
+    exif_rx: Option<Receiver<(Option<u64>, Vec<(String, String)>)>>,
+    current_file_size: Option<u64>,
+    folder_scan_rx: Option<Receiver<(PathBuf, Result<Vec<PathBuf>, String>)>>,
+    prefetch_cache: HashMap<PathBuf, RgbaImage>,
+    prefetch_rx: Option<Receiver<(PathBuf, RgbaImage)>>,
     show_filmstrip: bool,
     canvas_grid_mode: u8,
     grid_menu_open: bool,
@@ -3247,6 +3251,10 @@ impl PhotosApp {
             show_info: false,
             exif_info: Vec::new(),
             exif_rx: None,
+            current_file_size: None,
+            folder_scan_rx: None,
+            prefetch_cache: HashMap::new(),
+            prefetch_rx: None,
             show_filmstrip: false,
             canvas_grid_mode: 0,
             grid_menu_open: false,
@@ -3561,7 +3569,15 @@ impl PhotosApp {
 
     fn begin_load_photo(&mut self, path: PathBuf) {
         self.paste_rx = None;
-        self.index_folder_paths(&path);
+        self.spawn_index_folder_paths(&path);
+        // Instant display if the photo was prefetched in the background
+        if let Some(cached) = self.prefetch_cache.remove(&path) {
+            self.photo_load_target = Some(self.mode);
+            self.ai_rx = None;
+            self.ai_busy_msg = None;
+            self.finish_load_photo(cached, path);
+            return;
+        }
         self.photo_load_target = Some(self.mode);
         self.ai_rx = Some(spawn_load_image(path));
         self.ai_busy_msg = Some("Opening photo...".into());
@@ -3572,6 +3588,7 @@ impl PhotosApp {
         if self.slideshow_active {
             self.slideshow_next_at = get_time() + self.settings.slideshow_interval_seconds as f64;
         }
+        self.prefetch_neighbors();
     }
 
     fn finish_loaded_image(&mut self, rgba: RgbaImage, path: Option<PathBuf>) {
@@ -3634,11 +3651,14 @@ impl PhotosApp {
         self.single_dirty = false;
         self.exif_info.clear();
         self.exif_rx = None;
+        self.current_file_size = None;
         if let Some(path) = path {
             let (tx, rx) = std::sync::mpsc::channel();
             self.exif_rx = Some(rx);
             std::thread::spawn(move || {
-                let _ = tx.send(read_exif_summary(&path));
+                let sz = std::fs::metadata(&path).ok().map(|m| m.len());
+                let exif = read_exif_summary(&path);
+                let _ = tx.send((sz, exif));
             });
         }
     }
@@ -4068,6 +4088,78 @@ impl PhotosApp {
             self.toggle_fullscreen();
         }
         self.fit_to_screen();
+    }
+
+    fn spawn_index_folder_paths(&mut self, path: &Path) {
+        let Some(dir) = path.parent() else {
+            self.folder_images.clear();
+            return;
+        };
+        let dir_buf = dir.to_path_buf();
+        if self.library_selected_dir.as_ref() == Some(&dir_buf) && !self.folder_images.is_empty() {
+            return;
+        }
+        self.library_selected_dir = Some(dir_buf.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.folder_scan_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = (|| -> Result<Vec<PathBuf>, String> {
+                let entries = std::fs::read_dir(&dir_buf).map_err(|e| e.to_string())?;
+                let mut paths = Vec::new();
+                for entry in entries {
+                    let p = entry.map_err(|e| e.to_string())?.path();
+                    if p.is_file()
+                        && (p
+                            .extension()
+                            .and_then(image::ImageFormat::from_extension)
+                            .map(|f| f.reading_enabled() || f == image::ImageFormat::Dds)
+                            .unwrap_or(false)
+                            || ai_bridge::is_raw_path(&p))
+                    {
+                        paths.push(p);
+                    }
+                }
+                paths.sort();
+                Ok(paths)
+            })();
+            let _ = tx.send((dir_buf, res));
+        });
+    }
+
+    fn prefetch_neighbors(&mut self) {
+        if self.folder_images.len() < 2 {
+            return;
+        }
+        let Some(cur_idx) = self
+            .current_path
+            .as_ref()
+            .and_then(|c| self.folder_images.iter().position(|f| f == c))
+        else {
+            return;
+        };
+        let mut targets = Vec::with_capacity(2);
+        let next_idx = (cur_idx + 1) % self.folder_images.len();
+        let prev_idx = (cur_idx + self.folder_images.len() - 1) % self.folder_images.len();
+        for idx in [next_idx, prev_idx] {
+            let p = &self.folder_images[idx];
+            if !self.prefetch_cache.contains_key(p) && self.current_path.as_ref() != Some(p) {
+                targets.push(p.clone());
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.prefetch_rx = Some(rx);
+        std::thread::spawn(move || {
+            for p in targets {
+                if let Ok(img) = load_any_image(&p) {
+                    if tx.send((p, img)).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
     }
 
     fn index_folder_paths(&mut self, path: &Path) {
@@ -8088,9 +8180,36 @@ impl PhotosApp {
         }
 
         if let Some(ref rx) = self.exif_rx {
-            if let Ok(info) = rx.try_recv() {
+            if let Ok((sz, info)) = rx.try_recv() {
+                self.current_file_size = sz;
                 self.exif_info = info;
                 self.exif_rx = None;
+            }
+        }
+
+        if let Some(ref rx) = self.folder_scan_rx {
+            if let Ok((dir, res)) = rx.try_recv() {
+                if self.library_selected_dir.as_ref() == Some(&dir) {
+                    match res {
+                        Ok(paths) => {
+                            self.folder_images = paths;
+                            self.prefetch_neighbors();
+                        }
+                        Err(err) => self.set_toast(&format!("Cannot read folder: {}", err)),
+                    }
+                }
+                self.folder_scan_rx = None;
+            }
+        }
+
+        if let Some(ref rx) = self.prefetch_rx {
+            while let Ok((p, img)) = rx.try_recv() {
+                if self.prefetch_cache.len() >= 4 {
+                    if let Some(old_key) = self.prefetch_cache.keys().next().cloned() {
+                        self.prefetch_cache.remove(&old_key);
+                    }
+                }
+                self.prefetch_cache.insert(p, img);
             }
         }
 

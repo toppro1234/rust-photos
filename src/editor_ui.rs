@@ -78,7 +78,8 @@ impl PhotosApp {
             gl.quad_gl.scissor(None);
         }
 
-        // Subtle checkerboard for transparent areas (if enabled in Settings)
+        // Subtle checkerboard for transparent areas (if enabled in Settings).
+        // When disabled, draw nothing behind so transparent pixels blend into the backdrop.
         if self.settings.show_checkerboard {
             let tile = 16.0;
             let cols = (dw / tile).ceil() as i32;
@@ -97,8 +98,6 @@ impl PhotosApp {
                     draw_rectangle(tx, ty, tw, th, col);
                 }
             }
-        } else {
-            draw_rectangle(dx, dy, dw, dh, self.palette.card_bg);
         }
 
         let has_blend_layers = editing

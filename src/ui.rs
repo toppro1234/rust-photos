@@ -748,7 +748,7 @@ impl Default for AppSettings {
             accent_hex: "9B7BE7".to_string(),
             glass_opacity: 0.78,
             corner_radius: 10.0,
-            show_checkerboard: true,
+            show_checkerboard: false,
             show_toasts: true,
             show_hints: true,
             default_format: ExportFormat::Png,

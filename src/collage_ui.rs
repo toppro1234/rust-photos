@@ -218,24 +218,26 @@ impl PhotosApp {
             dh,
         );
 
-        // Checkerboard backdrop for transparent collage areas
-        let cell = 12.0;
-        let cols = (dw / cell).ceil() as i32;
-        let rows = (dh / cell).ceil() as i32;
-        for r in 0..rows {
-            for c in 0..cols {
-                let cx = draw_rect.x + c as f32 * cell;
-                let cy = draw_rect.y + r as f32 * cell;
-                let w = (draw_rect.x + dw - cx).min(cell);
-                let h = (draw_rect.y + dh - cy).min(cell);
-                let tone = if (r + c) % 2 == 0 { 52 } else { 38 };
-                draw_rectangle(
-                    cx,
-                    cy,
-                    w,
-                    h,
-                    Color::from_rgba(tone, tone + 2, tone + 6, 255),
-                );
+        // Checkerboard backdrop for transparent collage areas (only when enabled in Settings)
+        if self.settings.show_checkerboard {
+            let cell = 12.0;
+            let cols = (dw / cell).ceil() as i32;
+            let rows = (dh / cell).ceil() as i32;
+            for r in 0..rows {
+                for c in 0..cols {
+                    let cx = draw_rect.x + c as f32 * cell;
+                    let cy = draw_rect.y + r as f32 * cell;
+                    let w = (draw_rect.x + dw - cx).min(cell);
+                    let h = (draw_rect.y + dh - cy).min(cell);
+                    let tone = if (r + c) % 2 == 0 { 52 } else { 38 };
+                    draw_rectangle(
+                        cx,
+                        cy,
+                        w,
+                        h,
+                        Color::from_rgba(tone, tone + 2, tone + 6, 255),
+                    );
+                }
             }
         }
 

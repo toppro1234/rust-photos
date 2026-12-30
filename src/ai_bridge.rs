@@ -347,6 +347,18 @@ pub fn load_any_image(path: &std::path::Path) -> Result<RgbaImage, String> {
     if is_raw_path(path) {
         return load_raw_image(path);
     }
+    // Read the entire file in one shot to minimize round-trips on network/SMB/HDD paths
+    if let Ok(bytes) = std::fs::read(path) {
+        let fmt = path
+            .extension()
+            .and_then(image::ImageFormat::from_extension);
+        let decoded = fmt
+            .and_then(|f| image::load_from_memory_with_format(&bytes, f).ok())
+            .or_else(|| image::load_from_memory(&bytes).ok());
+        if let Some(im) = decoded {
+            return Ok(im.to_rgba8());
+        }
+    }
     if let Ok(im) = image::open(path) {
         return Ok(im.to_rgba8());
     }

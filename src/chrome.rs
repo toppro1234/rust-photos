@@ -953,16 +953,14 @@ impl PhotosApp {
                 format!("{} x {} px", orig_w, orig_h)
             }
         }));
-        if let Some(ref p) = self.current_path {
-            if let Ok(meta) = std::fs::metadata(p) {
-                let kb = meta.len() as f64 / 1024.0;
-                let sz = if kb >= 1024.0 {
-                    format!("{:.2} MB", kb / 1024.0)
-                } else {
-                    format!("{:.1} KB", kb)
-                };
-                rows.push(("File Size".into(), sz));
-            }
+        if let Some(bytes) = self.current_file_size {
+            let kb = bytes as f64 / 1024.0;
+            let sz = if kb >= 1024.0 {
+                format!("{:.2} MB", kb / 1024.0)
+            } else {
+                format!("{:.1} KB", kb)
+            };
+            rows.push(("File Size".into(), sz));
         }
         for (k, v) in &self.exif_info {
             rows.push((k.clone(), v.clone()));
@@ -1436,23 +1434,8 @@ impl PhotosApp {
             .and_then(|s| s.to_str())
             .map(|s| s.to_uppercase())
             .unwrap_or_else(|| "IMG".into());
-        let file_size_str = self.current_path.as_ref().and_then(|p| {
-            thread_local! {
-                static CACHE: std::cell::RefCell<Option<(PathBuf, u64)>> =
-                    const { std::cell::RefCell::new(None) };
-            }
-            let bytes = CACHE.with(|c| {
-                let mut borrow = c.borrow_mut();
-                if let Some((ref cached_p, sz)) = *borrow {
-                    if cached_p == p {
-                        return Some(sz);
-                    }
-                }
-                let sz = std::fs::metadata(p).ok().map(|m| m.len())?;
-                *borrow = Some((p.clone(), sz));
-                Some(sz)
-            })?;
-            Some(if bytes >= 1024 * 1024 * 1024 {
+        let file_size_str = self.current_file_size.map(|bytes| {
+            if bytes >= 1024 * 1024 * 1024 {
                 format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
             } else if bytes >= 1024 * 1024 {
                 format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
@@ -1460,7 +1443,7 @@ impl PhotosApp {
                 format!("{:.1} KB", bytes as f64 / 1024.0)
             } else {
                 format!("{} B", bytes)
-            })
+            }
         });
         let info = {
             let orig_w = self.base_img.width();
