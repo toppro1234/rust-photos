@@ -25,7 +25,7 @@ For AI features, run `./setup_mobilesam.sh` once.
 ### Viewer
 - Browse images in a folder with filmstrip and library panel (favorites, folder tree)
 - Zoom 10–800% with cursor-anchored zoom (wheel, keyboard, slider all anchor on cursor)
-- Real-time Lanczos3 upscaling (1–4×) with high-pass sharpening, configurable in Settings → Performance
+- Real-time preview upscaling (1–4×) with **Standard** (12 resampling filters + high-pass sharpening), **FSR 1.0** (`EASU + RCAS` with anti-ringing clamp), and **NIS** modes, configurable in Settings → Performance
 - OCR text extraction via bundled portable Tesseract (see [OCR Setup](docs/OCR_SETUP.md))
 - Slideshow with configurable interval and loop
 - Customizable keyboard shortcuts (Settings → Keyboard)
