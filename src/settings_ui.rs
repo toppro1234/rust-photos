@@ -559,7 +559,24 @@ impl PhotosApp {
 
         if self.settings_tab == SettingsTab::Performance {
             y = content_top - self.settings_scroll;
-            draw_glass_panel(Rect::new(px, y, pw, 460.0), card_r, &self.palette, true);
+            let enabled = self.settings.realtime_upscale_enabled;
+            let mode = self.settings.realtime_upscale_mode;
+            let active_idx = if !enabled {
+                0
+            } else {
+                match mode {
+                    UpscaleMode::Standard => 1,
+                    UpscaleMode::Fsr1 => 2,
+                    UpscaleMode::Nis => 3,
+                }
+            };
+            let card_h = match active_idx {
+                0 => 126.0,
+                1 => 462.0,
+                2 => 306.0,
+                _ => 222.0,
+            };
+            draw_glass_panel(Rect::new(px, y, pw, card_h), card_r, &self.palette, true);
             self.text(
                 "Real-time Upscaling",
                 px + 12.0,
@@ -567,13 +584,13 @@ impl PhotosApp {
                 14.0,
                 self.palette.text_primary,
             );
-            self.text(
-                "Choose a resampling kernel for real-time image upscaling.",
-                px + 12.0,
-                y + 46.0,
-                12.0,
-                self.palette.text_muted,
-            );
+            let desc = match active_idx {
+                0 => "Real-time preview upscaling is disabled.",
+                1 => "Choose a resampling kernel for real-time image upscaling.",
+                2 => "AMD FSR 1.0 style edge-adaptive scaling (EASU) + RCAS sharpening.",
+                _ => "NVIDIA Image Scaling style directional sharpening + scaling.",
+            };
+            self.text(desc, px + 12.0, y + 46.0, 12.0, self.palette.text_muted);
             self.text(
                 "Upscaling is preview-only and does not change the saved original.",
                 px + 12.0,
@@ -582,149 +599,297 @@ impl PhotosApp {
                 self.palette.text_muted,
             );
 
-            let toggle_w = pw - 24.0;
-            if self.button(
-                Rect::new(px + 12.0, y + 90.0, toggle_w, 30.0),
-                if self.settings.realtime_upscale_enabled {
-                    "Real-time Upscaling: On"
-                } else {
-                    "Real-time Upscaling: Off"
-                },
-                self.settings.realtime_upscale_enabled,
-                false,
+            // Animated mode selector: Off | Standard | FSR 1.0 | NIS
+            let mode_labels = ["Off", "Standard", "FSR 1.0", "NIS"];
+            if let Some(idx) = self.segmented_bar(
+                Rect::new(px + 12.0, y + 78.0, pw - 24.0, 32.0),
+                &mode_labels,
+                active_idx,
             ) {
-                self.settings.realtime_upscale_enabled = !self.settings.realtime_upscale_enabled;
-                changed = true;
-                // Refresh texture when toggling
-                self.refresh_preview_texture();
-            }
-
-            let mut factor = self.settings.realtime_upscale_factor;
-            let factor_label = if factor <= 1.0 {
-                "Off (1.0x)".to_string()
-            } else {
-                format!("{:.1}x", factor)
-            };
-
-            let slider_active = self.slider_fmt(
-                Rect::new(px + 12.0, y + 136.0, pw - 24.0, 34.0),
-                "Upscale Factor",
-                &mut factor,
-                1.0,
-                4.0,
-                &factor_label,
-            );
-
-            if slider_active {
-                self.settings.realtime_upscale_factor = factor.clamp(1.0, 4.0);
-                changed = true;
-                self.upscale_slider_dragging = true;
-                // Invalidate cache while dragging
-                self.upscale_cache_key = None;
-            } else if self.upscale_slider_dragging {
-                // Just released - refresh now
-                self.upscale_slider_dragging = false;
-                self.refresh_preview_texture();
-            }
-
-            self.text(
-                "Resampling Filter",
-                px + 12.0,
-                y + 184.0,
-                12.0,
-                self.palette.text_muted,
-            );
-            let filter_w = (pw - 32.0) / 3.0;
-            for (index, filter) in UpscaleFilter::ALL.into_iter().enumerate() {
-                let col = index % 3;
-                let row = index / 3;
-                let rect = Rect::new(
-                    px + 12.0 + col as f32 * (filter_w + 4.0),
-                    y + 192.0 + row as f32 * 29.0,
-                    filter_w,
-                    26.0,
-                );
-                if self.button(
-                    rect,
-                    filter.label(),
-                    self.settings.realtime_upscale_filter == filter,
-                    false,
-                ) && self.settings.realtime_upscale_filter != filter
-                {
-                    self.settings.realtime_upscale_filter = filter;
+                if idx != active_idx {
+                    if idx == 0 {
+                        self.settings.realtime_upscale_enabled = false;
+                    } else {
+                        self.settings.realtime_upscale_enabled = true;
+                        self.settings.realtime_upscale_mode = UpscaleMode::ALL[idx - 1];
+                    }
                     self.upscale_cache_key = None;
                     self.refresh_preview_texture();
                     changed = true;
                 }
             }
 
-            self.text(
-                "Higher upscale factors use more memory and processing.",
-                px + 12.0,
-                y + 315.0,
-                11.0,
-                self.palette.text_muted,
-            );
+            // Shift content up to occupy the removed toggle button space
+            let sy = y - 40.0;
+            if enabled {
+                match mode {
+                    UpscaleMode::Standard => {
+                        let mut factor = self.settings.realtime_upscale_factor;
+                        let factor_label = if factor <= 1.0 {
+                            "Off (1.0x)".to_string()
+                        } else {
+                            format!("{:.1}x", factor)
+                        };
 
-            // Sharpen toggle
-            if self.button(
-                Rect::new(px + 12.0, y + 335.0, pw - 24.0, 30.0),
-                if self.settings.realtime_upscale_sharpen {
-                    "Post-Sharpen: On (Recommended)"
-                } else {
-                    "Post-Sharpen: Off"
-                },
-                self.settings.realtime_upscale_sharpen,
-                false,
-            ) {
-                self.settings.realtime_upscale_sharpen = !self.settings.realtime_upscale_sharpen;
-                changed = true;
-                // Invalidate cache and refresh immediately when sharpen toggled
-                self.upscale_cache_key = None;
-                self.refresh_preview_texture();
-            }
+                        let slider_active = self.slider_fmt(
+                            Rect::new(px + 12.0, sy + 164.0, pw - 24.0, 34.0),
+                            "Upscale Factor",
+                            &mut factor,
+                            1.0,
+                            4.0,
+                            &factor_label,
+                        );
 
-            // Sharpen amount slider (only show when sharpen is enabled)
-            if self.settings.realtime_upscale_sharpen {
-                let mut amount = self.settings.realtime_upscale_sharpen_amount;
-                let amount_label = format!("{:.1}x", amount);
+                        if slider_active {
+                            self.settings.realtime_upscale_factor = factor.clamp(1.0, 4.0);
+                            changed = true;
+                            self.upscale_slider_dragging = true;
+                            self.upscale_cache_key = None;
+                        } else if self.upscale_slider_dragging {
+                            self.upscale_slider_dragging = false;
+                            self.refresh_preview_texture();
+                        }
 
-                let slider_active = self.slider_fmt(
-                    Rect::new(px + 12.0, y + 379.0, pw - 24.0, 34.0),
-                    "Sharpen Strength",
-                    &mut amount,
-                    0.0,
-                    3.0,
-                    &amount_label,
-                );
+                        self.text(
+                            "Resampling Filter",
+                            px + 12.0,
+                            sy + 212.0,
+                            12.0,
+                            self.palette.text_muted,
+                        );
+                        let filter_w = (pw - 32.0) / 3.0;
+                        for (index, filter) in UpscaleFilter::ALL.into_iter().enumerate() {
+                            let col = index % 3;
+                            let row = index / 3;
+                            let rect = Rect::new(
+                                px + 12.0 + col as f32 * (filter_w + 4.0),
+                                sy + 220.0 + row as f32 * 29.0,
+                                filter_w,
+                                26.0,
+                            );
+                            if self.button(
+                                rect,
+                                filter.label(),
+                                self.settings.realtime_upscale_filter == filter,
+                                false,
+                            ) && self.settings.realtime_upscale_filter != filter
+                            {
+                                self.settings.realtime_upscale_filter = filter;
+                                self.upscale_cache_key = None;
+                                self.refresh_preview_texture();
+                                changed = true;
+                            }
+                        }
 
-                if slider_active {
-                    self.settings.realtime_upscale_sharpen_amount = amount.clamp(0.0, 3.0);
-                    changed = true;
-                    self.sharpen_slider_dragging = true;
-                    // Invalidate cache while dragging
-                    self.upscale_cache_key = None;
-                } else if self.sharpen_slider_dragging {
-                    // Just released - refresh now
-                    self.sharpen_slider_dragging = false;
-                    self.refresh_preview_texture();
+                        self.text(
+                            "Higher upscale factors use more memory and processing.",
+                            px + 12.0,
+                            sy + 345.0,
+                            11.0,
+                            self.palette.text_muted,
+                        );
+
+                        if self.button(
+                            Rect::new(px + 12.0, sy + 365.0, pw - 24.0, 30.0),
+                            if self.settings.realtime_upscale_sharpen {
+                                "Post-Sharpen: On (Recommended)"
+                            } else {
+                                "Post-Sharpen: Off"
+                            },
+                            self.settings.realtime_upscale_sharpen,
+                            false,
+                        ) {
+                            self.settings.realtime_upscale_sharpen =
+                                !self.settings.realtime_upscale_sharpen;
+                            changed = true;
+                            self.upscale_cache_key = None;
+                            self.refresh_preview_texture();
+                        }
+
+                        if self.settings.realtime_upscale_sharpen {
+                            let mut amount = self.settings.realtime_upscale_sharpen_amount;
+                            let amount_label = format!("{:.1}x", amount);
+
+                            let slider_active = self.slider_fmt(
+                                Rect::new(px + 12.0, sy + 409.0, pw - 24.0, 34.0),
+                                "Sharpen Strength",
+                                &mut amount,
+                                0.0,
+                                3.0,
+                                &amount_label,
+                            );
+
+                            if slider_active {
+                                self.settings.realtime_upscale_sharpen_amount =
+                                    amount.clamp(0.0, 3.0);
+                                changed = true;
+                                self.sharpen_slider_dragging = true;
+                                self.upscale_cache_key = None;
+                            } else if self.sharpen_slider_dragging {
+                                self.sharpen_slider_dragging = false;
+                                self.refresh_preview_texture();
+                            }
+
+                            self.text(
+                                "0.0 = no sharpen  |  1.0 = balanced (default)  |  2.0+ = very sharp",
+                                px + 12.0,
+                                sy + 456.0,
+                                11.0,
+                                self.palette.text_muted,
+                            );
+                        } else {
+                            self.text(
+                                "Applies sharpening after upscale to restore edge detail and clarity.",
+                                px + 12.0,
+                                sy + 412.0,
+                                12.0,
+                                self.palette.text_muted,
+                            );
+                        }
+                    }
+                    UpscaleMode::Fsr1 => {
+                        let mut factor = self.settings.realtime_upscale_factor;
+                        let factor_label = if factor <= 1.0 {
+                            "1.0x (RCAS only)".to_string()
+                        } else {
+                            format!("{:.1}x", factor)
+                        };
+                        let slider_active = self.slider_fmt(
+                            Rect::new(px + 12.0, sy + 164.0, pw - 24.0, 34.0),
+                            "FSR Scale Factor",
+                            &mut factor,
+                            1.0,
+                            4.0,
+                            &factor_label,
+                        );
+                        if slider_active {
+                            self.settings.realtime_upscale_factor = factor.clamp(1.0, 4.0);
+                            changed = true;
+                            self.upscale_slider_dragging = true;
+                            self.upscale_cache_key = None;
+                        } else if self.upscale_slider_dragging {
+                            self.upscale_slider_dragging = false;
+                            self.refresh_preview_texture();
+                        }
+
+                        if self.button(
+                            Rect::new(px + 12.0, sy + 206.0, pw - 24.0, 28.0),
+                            if self.settings.fsr_easu_enabled {
+                                "EASU Edge-Adaptive Upscaling: On"
+                            } else {
+                                "EASU Edge-Adaptive Upscaling: Off (RCAS only)"
+                            },
+                            self.settings.fsr_easu_enabled,
+                            false,
+                        ) {
+                            self.settings.fsr_easu_enabled = !self.settings.fsr_easu_enabled;
+                            self.upscale_cache_key = None;
+                            self.refresh_preview_texture();
+                            changed = true;
+                        }
+
+                        let mut rcas = self.settings.fsr_rcas_sharpness;
+                        let rcas_lbl = format!("{:.0}%", rcas * 100.0);
+                        let rcas_active = self.slider_fmt(
+                            Rect::new(px + 12.0, sy + 244.0, pw - 24.0, 34.0),
+                            "RCAS Sharpness",
+                            &mut rcas,
+                            0.0,
+                            1.0,
+                            &rcas_lbl,
+                        );
+                        if rcas_active {
+                            self.settings.fsr_rcas_sharpness = rcas.clamp(0.0, 1.0);
+                            changed = true;
+                            self.sharpen_slider_dragging = true;
+                            self.upscale_cache_key = None;
+                        } else if self.sharpen_slider_dragging {
+                            self.sharpen_slider_dragging = false;
+                            self.refresh_preview_texture();
+                        }
+
+                        let mut clamp = self.settings.fsr_anti_ringing;
+                        let clamp_lbl = format!("{:.0}%", clamp * 100.0);
+                        let clamp_active = self.slider_fmt(
+                            Rect::new(px + 12.0, sy + 286.0, pw - 24.0, 34.0),
+                            "Anti-Ringing Clamp",
+                            &mut clamp,
+                            0.0,
+                            1.0,
+                            &clamp_lbl,
+                        );
+                        if clamp_active {
+                            self.settings.fsr_anti_ringing = clamp.clamp(0.0, 1.0);
+                            changed = true;
+                            self.sharpen_slider_dragging = true;
+                            self.upscale_cache_key = None;
+                        } else if self.sharpen_slider_dragging {
+                            self.sharpen_slider_dragging = false;
+                            self.refresh_preview_texture();
+                        }
+
+                        self.text(
+                            "Reduces bright halo artifacts along sharp lineart and high-contrast edges.",
+                            px + 12.0,
+                            sy + 333.0,
+                            11.0,
+                            self.palette.text_muted,
+                        );
+                    }
+                    UpscaleMode::Nis => {
+                        let mut factor = self.settings.realtime_upscale_factor;
+                        let factor_label = if factor <= 1.0 {
+                            "1.0x (Sharpen only)".to_string()
+                        } else {
+                            format!("{:.1}x", factor)
+                        };
+                        let slider_active = self.slider_fmt(
+                            Rect::new(px + 12.0, sy + 164.0, pw - 24.0, 34.0),
+                            "NIS Scale Factor",
+                            &mut factor,
+                            1.0,
+                            4.0,
+                            &factor_label,
+                        );
+                        if slider_active {
+                            self.settings.realtime_upscale_factor = factor.clamp(1.0, 4.0);
+                            changed = true;
+                            self.upscale_slider_dragging = true;
+                            self.upscale_cache_key = None;
+                        } else if self.upscale_slider_dragging {
+                            self.upscale_slider_dragging = false;
+                            self.refresh_preview_texture();
+                        }
+
+                        let mut sharp = self.settings.nis_sharpness;
+                        let sharp_lbl = format!("{:.0}%", sharp * 100.0);
+                        let sharp_active = self.slider_fmt(
+                            Rect::new(px + 12.0, sy + 206.0, pw - 24.0, 34.0),
+                            "NIS Sharpness",
+                            &mut sharp,
+                            0.0,
+                            1.0,
+                            &sharp_lbl,
+                        );
+                        if sharp_active {
+                            self.settings.nis_sharpness = sharp.clamp(0.0, 1.0);
+                            changed = true;
+                            self.sharpen_slider_dragging = true;
+                            self.upscale_cache_key = None;
+                        } else if self.sharpen_slider_dragging {
+                            self.sharpen_slider_dragging = false;
+                            self.refresh_preview_texture();
+                        }
+
+                        self.text(
+                            "Single-pass directional sharpening with noise gate (sharpen-only at 1.0x).",
+                            px + 12.0,
+                            sy + 249.0,
+                            11.0,
+                            self.palette.text_muted,
+                        );
+                    }
                 }
-
-                self.text(
-                    "0.0 = no sharpen  |  1.0 = balanced (default)  |  2.0+ = very sharp",
-                    px + 12.0,
-                    y + 426.0,
-                    11.0,
-                    self.palette.text_muted,
-                );
-            } else {
-                self.text(
-                    "Applies sharpening after upscale to restore edge detail and clarity.",
-                    px + 12.0,
-                    y + 382.0,
-                    12.0,
-                    self.palette.text_muted,
-                );
             }
         }
 

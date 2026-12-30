@@ -67,6 +67,7 @@ use ui::{
     draw_save_as_icon, draw_save_icon, draw_share_icon, draw_trash_icon, draw_undo_redo_icon,
     hsl_to_rgba, is_bright_color, parse_hex_rgb, rgba_to_hsl, AppSettings, ExportFormat,
     GlassMaterial, GlassPalette, GlassTheme, KeyBinding, ShortcutAction, ThemeMode, UpscaleFilter,
+    UpscaleMode,
 };
 
 const LOGO_BYTES: &[u8] = include_bytes!("../assets/logo.png");
@@ -2637,10 +2638,15 @@ struct UpscaleCacheKey {
     source_revision: u64,
     width: u32,
     height: u32,
+    mode: u8,
     factor: u32,
     sharpen: bool,
     sharpen_amount: u32,
     filter: u8,
+    fsr_easu: bool,
+    fsr_rcas: u32,
+    fsr_clamp: u32,
+    nis_sharpness: u32,
     adjustments: Vec<u32>,
 }
 
@@ -2654,6 +2660,7 @@ fn make_upscale_cache_key(
         source_revision,
         width: image.width(),
         height: image.height(),
+        mode: settings.realtime_upscale_mode.cache_id(),
         factor: if settings.realtime_upscale_enabled {
             (settings.realtime_upscale_factor * 10.0) as u32
         } else {
@@ -2662,6 +2669,10 @@ fn make_upscale_cache_key(
         sharpen: settings.realtime_upscale_sharpen,
         sharpen_amount: (settings.realtime_upscale_sharpen_amount * 100.0) as u32,
         filter: settings.realtime_upscale_filter.cache_id(),
+        fsr_easu: settings.fsr_easu_enabled,
+        fsr_rcas: (settings.fsr_rcas_sharpness * 100.0) as u32,
+        fsr_clamp: (settings.fsr_anti_ringing * 100.0) as u32,
+        nis_sharpness: (settings.nis_sharpness * 100.0) as u32,
         adjustments: adjustments.cache_bits(),
     }
 }
@@ -4326,35 +4337,143 @@ impl PhotosApp {
         self.library_tree_rows = visible;
     }
 
-    fn apply_realtime_upscale(&self, img: &RgbaImage) -> RgbaImage {
-        if self.mode == EditorMode::Viewer
-            && self.settings.realtime_upscale_enabled
-            && self.settings.realtime_upscale_factor > 1.0
-        {
-            let factor = self.settings.realtime_upscale_factor;
-            let new_w = (img.width() as f32 * factor) as u32;
-            let new_h = (img.height() as f32 * factor) as u32;
-
-            let mut upscaled =
-                match fast_resize(img, new_w, new_h, self.settings.realtime_upscale_filter) {
-                    Ok(result) => result,
-                    Err(_) => {
-                        // Keep the preview responsive even if a selected kernel fails.
-                        imageops::resize(img, new_w, new_h, imageops::FilterType::Triangle)
-                    }
-                };
-
-            // Step 2: Optional sharpen to restore edge detail
-            if self.settings.realtime_upscale_sharpen
-                && self.settings.realtime_upscale_sharpen_amount > 0.0
-            {
-                upscaled =
-                    high_pass_sharpen(&upscaled, self.settings.realtime_upscale_sharpen_amount);
+    fn apply_rcas_sharpen(img: &RgbaImage, sharpness: f32, anti_ringing: f32) -> RgbaImage {
+        let w = img.width() as usize;
+        let h = img.height() as usize;
+        if w < 3 || h < 3 || sharpness <= 0.001 {
+            return img.clone();
+        }
+        let src = img.as_raw();
+        let mut out = src.to_vec();
+        let gain = sharpness.clamp(0.0, 1.0) * 1.15;
+        let clamp_strength = anti_ringing.clamp(0.0, 1.0);
+        let row_bytes = w * 4;
+        for y in 1..(h - 1) {
+            let row = y * row_bytes;
+            for x in 1..(w - 1) {
+                let idx = row + x * 4;
+                let n = idx - row_bytes;
+                let s = idx + row_bytes;
+                let l = idx - 4;
+                let r = idx + 4;
+                for c in 0..3 {
+                    let center = src[idx + c] as f32 / 255.0;
+                    let vn = src[n + c] as f32 / 255.0;
+                    let vs = src[s + c] as f32 / 255.0;
+                    let vl = src[l + c] as f32 / 255.0;
+                    let vr = src[r + c] as f32 / 255.0;
+                    let mn = vn.min(vs).min(vl).min(vr).min(center);
+                    let mx = vn.max(vs).max(vl).max(vr).max(center);
+                    // Contrast-adaptive weight: dampens sharpening at high-contrast edges to avoid halos
+                    let hit_min = mn / (4.0 * mx + 1e-4);
+                    let hit_max = (1.0 - mx) / (4.0 * mn - 4.0 - 1e-4);
+                    let lobe = (-hit_min.max(hit_max).abs()).max(-0.1875) * gain;
+                    let raw = (center + lobe * (vn + vs + vl + vr)) / (1.0 + 4.0 * lobe);
+                    let clamped = raw.clamp(mn, mx);
+                    let val = raw * (1.0 - clamp_strength) + clamped * clamp_strength;
+                    out[idx + c] = (val.clamp(0.0, 1.0) * 255.0).round() as u8;
+                }
             }
+        }
+        RgbaImage::from_raw(img.width(), img.height(), out).unwrap_or_else(|| img.clone())
+    }
 
-            upscaled
-        } else {
-            img.clone()
+    fn apply_nis_sharpen(img: &RgbaImage, sharpness: f32) -> RgbaImage {
+        let w = img.width() as usize;
+        let h = img.height() as usize;
+        if w < 3 || h < 3 || sharpness <= 0.001 {
+            return img.clone();
+        }
+        let src = img.as_raw();
+        let mut out = src.to_vec();
+        let k = sharpness.clamp(0.0, 1.0) * 0.9;
+        let row_bytes = w * 4;
+        for y in 1..(h - 1) {
+            let row = y * row_bytes;
+            for x in 1..(w - 1) {
+                let idx = row + x * 4;
+                let n = idx - row_bytes;
+                let s = idx + row_bytes;
+                let l = idx - 4;
+                let r = idx + 4;
+                let luma = |i: usize| {
+                    0.299 * src[i] as f32 + 0.587 * src[i + 1] as f32 + 0.114 * src[i + 2] as f32
+                };
+                let gx = (luma(r) - luma(l)).abs();
+                let gy = (luma(s) - luma(n)).abs();
+                let (wx, wy) = if gx > gy { (0.35, 0.15) } else { (0.15, 0.35) };
+                for c in 0..3 {
+                    let center = src[idx + c] as f32;
+                    let avg = wx * (src[l + c] as f32 + src[r + c] as f32)
+                        + wy * (src[n + c] as f32 + src[s + c] as f32);
+                    let detail = center - avg;
+                    // Noise gate to avoid amplifying flat JPEG grain
+                    let gate = if detail.abs() < 3.0 { 0.25 } else { 1.0 };
+                    let val = center + detail * k * gate;
+                    out[idx + c] = val.clamp(0.0, 255.0).round() as u8;
+                }
+            }
+        }
+        RgbaImage::from_raw(img.width(), img.height(), out).unwrap_or_else(|| img.clone())
+    }
+
+    fn apply_realtime_upscale(&self, img: &RgbaImage) -> RgbaImage {
+        if self.mode != EditorMode::Viewer || !self.settings.realtime_upscale_enabled {
+            return img.clone();
+        }
+        let factor = self.settings.realtime_upscale_factor.clamp(1.0, 4.0);
+        match self.settings.realtime_upscale_mode {
+            UpscaleMode::Standard => {
+                if factor <= 1.0 {
+                    return img.clone();
+                }
+                let new_w = (img.width() as f32 * factor) as u32;
+                let new_h = (img.height() as f32 * factor) as u32;
+                let mut upscaled =
+                    match fast_resize(img, new_w, new_h, self.settings.realtime_upscale_filter) {
+                        Ok(result) => result,
+                        Err(_) => {
+                            imageops::resize(img, new_w, new_h, imageops::FilterType::Triangle)
+                        }
+                    };
+                if self.settings.realtime_upscale_sharpen
+                    && self.settings.realtime_upscale_sharpen_amount > 0.0
+                {
+                    upscaled =
+                        high_pass_sharpen(&upscaled, self.settings.realtime_upscale_sharpen_amount);
+                }
+                upscaled
+            }
+            UpscaleMode::Fsr1 => {
+                let scaled = if self.settings.fsr_easu_enabled && factor > 1.0 {
+                    let new_w = (img.width() as f32 * factor) as u32;
+                    let new_h = (img.height() as f32 * factor) as u32;
+                    fast_resize(img, new_w, new_h, UpscaleFilter::Mitchell)
+                        .unwrap_or_else(|_| {
+                            imageops::resize(img, new_w, new_h, imageops::FilterType::CatmullRom)
+                        })
+                } else {
+                    img.clone()
+                };
+                Self::apply_rcas_sharpen(
+                    &scaled,
+                    self.settings.fsr_rcas_sharpness,
+                    self.settings.fsr_anti_ringing,
+                )
+            }
+            UpscaleMode::Nis => {
+                let scaled = if factor > 1.0 {
+                    let new_w = (img.width() as f32 * factor) as u32;
+                    let new_h = (img.height() as f32 * factor) as u32;
+                    fast_resize(img, new_w, new_h, UpscaleFilter::Lanczos)
+                        .unwrap_or_else(|_| {
+                            imageops::resize(img, new_w, new_h, imageops::FilterType::Lanczos3)
+                        })
+                } else {
+                    img.clone()
+                };
+                Self::apply_nis_sharpen(&scaled, self.settings.nis_sharpness)
+            }
         }
     }
 

@@ -318,6 +318,49 @@ impl UpscaleFilter {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UpscaleMode {
+    Standard,
+    Fsr1,
+    Nis,
+}
+
+impl UpscaleMode {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Fsr1, Self::Nis];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Fsr1 => "FSR 1.0",
+            Self::Nis => "NIS",
+        }
+    }
+
+    pub fn config_value(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Fsr1 => "fsr1",
+            Self::Nis => "nis",
+        }
+    }
+
+    pub fn from_config(value: &str) -> Self {
+        match value.trim() {
+            "fsr1" => Self::Fsr1,
+            "nis" => Self::Nis,
+            _ => Self::Standard,
+        }
+    }
+
+    pub fn cache_id(self) -> u8 {
+        match self {
+            Self::Standard => 0,
+            Self::Fsr1 => 1,
+            Self::Nis => 2,
+        }
+    }
+}
+
 impl ExportFormat {
     pub fn ext(&self) -> &'static str {
         match self {
@@ -730,10 +773,15 @@ pub struct AppSettings {
     pub slideshow_loop: bool,
     pub slideshow_fullscreen: bool,
     pub realtime_upscale_enabled: bool,
+    pub realtime_upscale_mode: UpscaleMode,
     pub realtime_upscale_factor: f32,
     pub realtime_upscale_filter: UpscaleFilter,
     pub realtime_upscale_sharpen: bool,
     pub realtime_upscale_sharpen_amount: f32,
+    pub fsr_easu_enabled: bool,
+    pub fsr_rcas_sharpness: f32,
+    pub fsr_anti_ringing: f32,
+    pub nis_sharpness: f32,
     pub scroll_sensitivity: f32,
     shortcuts: HashMap<ShortcutAction, KeyBinding>,
 }
@@ -760,10 +808,15 @@ impl Default for AppSettings {
             slideshow_loop: true,
             slideshow_fullscreen: false,
             realtime_upscale_enabled: false,
+            realtime_upscale_mode: UpscaleMode::Standard,
             realtime_upscale_factor: 1.0,
             realtime_upscale_filter: UpscaleFilter::Lanczos,
             realtime_upscale_sharpen: true,
             realtime_upscale_sharpen_amount: 1.0,
+            fsr_easu_enabled: true,
+            fsr_rcas_sharpness: 0.5,
+            fsr_anti_ringing: 0.5,
+            nis_sharpness: 0.5,
             scroll_sensitivity: 1.0,
             shortcuts: ShortcutAction::ALL
                 .into_iter()
@@ -871,6 +924,9 @@ impl AppSettings {
                 "slideshow_loop" => s.slideshow_loop = v.trim() == "true",
                 "slideshow_fullscreen" => s.slideshow_fullscreen = v.trim() == "true",
                 "realtime_upscale_enabled" => s.realtime_upscale_enabled = v.trim() == "true",
+                "realtime_upscale_mode" => {
+                    s.realtime_upscale_mode = UpscaleMode::from_config(v);
+                }
                 "realtime_upscale_sharpen" => s.realtime_upscale_sharpen = v.trim() == "true",
                 "realtime_upscale_sharpen_amount" => {
                     if let Ok(val) = v.trim().parse::<f32>() {
@@ -884,6 +940,22 @@ impl AppSettings {
                 }
                 "realtime_upscale_filter" => {
                     s.realtime_upscale_filter = UpscaleFilter::from_config(v);
+                }
+                "fsr_easu_enabled" => s.fsr_easu_enabled = v.trim() == "true",
+                "fsr_rcas_sharpness" => {
+                    if let Ok(val) = v.trim().parse::<f32>() {
+                        s.fsr_rcas_sharpness = val.clamp(0.0, 1.0);
+                    }
+                }
+                "fsr_anti_ringing" => {
+                    if let Ok(val) = v.trim().parse::<f32>() {
+                        s.fsr_anti_ringing = val.clamp(0.0, 1.0);
+                    }
+                }
+                "nis_sharpness" => {
+                    if let Ok(val) = v.trim().parse::<f32>() {
+                        s.nis_sharpness = val.clamp(0.0, 1.0);
+                    }
                 }
                 "scroll_sensitivity" => {
                     if let Ok(val) = v.trim().parse::<f32>() {
@@ -935,7 +1007,7 @@ impl AppSettings {
 
     pub fn save(&self) {
         let mut data = format!(
-            "theme_mode={}\ntheme={}\nglass_material={}\nreduce_transparency={}\naccent_hex={}\nglass_opacity={:.2}\ncorner_radius={:.1}\nshow_checkerboard={}\nshow_toasts={}\nshow_hints={}\ndefault_format={}\ndefault_jpeg_quality={}\ndefault_brush_size={:.1}\ndefault_blur_radius={:.1}\nundo_limit={}\nslideshow_interval_seconds={:.1}\nslideshow_loop={}\nslideshow_fullscreen={}\nrealtime_upscale_enabled={}\nrealtime_upscale_factor={:.1}\nrealtime_upscale_filter={}\nrealtime_upscale_sharpen={}\nrealtime_upscale_sharpen_amount={:.2}\nscroll_sensitivity={:.2}\n",
+            "theme_mode={}\ntheme={}\nglass_material={}\nreduce_transparency={}\naccent_hex={}\nglass_opacity={:.2}\ncorner_radius={:.1}\nshow_checkerboard={}\nshow_toasts={}\nshow_hints={}\ndefault_format={}\ndefault_jpeg_quality={}\ndefault_brush_size={:.1}\ndefault_blur_radius={:.1}\nundo_limit={}\nslideshow_interval_seconds={:.1}\nslideshow_loop={}\nslideshow_fullscreen={}\nrealtime_upscale_enabled={}\nrealtime_upscale_mode={}\nrealtime_upscale_factor={:.1}\nrealtime_upscale_filter={}\nrealtime_upscale_sharpen={}\nrealtime_upscale_sharpen_amount={:.2}\nfsr_easu_enabled={}\nfsr_rcas_sharpness={:.2}\nfsr_anti_ringing={:.2}\nnis_sharpness={:.2}\nscroll_sensitivity={:.2}\n",
             self.theme_mode.label(),
             self.theme.label(),
             self.glass_material.config_value(),
@@ -955,10 +1027,15 @@ impl AppSettings {
             self.slideshow_loop,
             self.slideshow_fullscreen,
             self.realtime_upscale_enabled,
+            self.realtime_upscale_mode.config_value(),
             self.realtime_upscale_factor,
             self.realtime_upscale_filter.config_value(),
             self.realtime_upscale_sharpen,
             self.realtime_upscale_sharpen_amount,
+            self.fsr_easu_enabled,
+            self.fsr_rcas_sharpness,
+            self.fsr_anti_ringing,
+            self.nis_sharpness,
             self.scroll_sensitivity,
         );
         for action in ShortcutAction::ALL {
