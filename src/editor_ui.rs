@@ -121,16 +121,62 @@ impl PhotosApp {
         } else {
             &self.display_tex
         };
-        draw_texture_ex(
-            tex,
-            dx,
-            dy,
-            WHITE,
-            DrawTextureParams {
-                dest_size: Some(vec2(dw, dh)),
-                ..Default::default()
-            },
-        );
+        let active_gpu_mat = if self.mode == EditorMode::Viewer
+            && self.settings.realtime_upscale_enabled
+            && !compare_orig
+        {
+            match self.settings.realtime_upscale_mode {
+                UpscaleMode::Fsr1 => self.rcas_gpu_material.as_ref(),
+                UpscaleMode::Nis => self.nis_gpu_material.as_ref(),
+                UpscaleMode::Standard => None,
+            }
+        } else {
+            None
+        };
+        if let Some(mat) = active_gpu_mat {
+            let tw = tex.width().max(1.0);
+            let th = tex.height().max(1.0);
+            mat.set_uniform("u_texel_size", (1.0 / tw, 1.0 / th));
+            match self.settings.realtime_upscale_mode {
+                UpscaleMode::Fsr1 => {
+                    mat.set_uniform(
+                        "u_gain",
+                        self.settings.fsr_rcas_sharpness.clamp(0.0, 1.0) * 1.15,
+                    );
+                    mat.set_uniform("u_clamp", self.settings.fsr_anti_ringing.clamp(0.0, 1.0));
+                }
+                UpscaleMode::Nis => {
+                    mat.set_uniform(
+                        "u_strength",
+                        self.settings.nis_sharpness.clamp(0.0, 1.0) * 0.9,
+                    );
+                }
+                UpscaleMode::Standard => {}
+            }
+            gl_use_material(mat);
+            draw_texture_ex(
+                tex,
+                dx,
+                dy,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(dw, dh)),
+                    ..Default::default()
+                },
+            );
+            gl_use_default_material();
+        } else {
+            draw_texture_ex(
+                tex,
+                dx,
+                dy,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(dw, dh)),
+                    ..Default::default()
+                },
+            );
+        }
         let overlay_consumed = editing
             && !compare_orig
             && self.draw_clipboard_overlay(dx, dy, !use_composite_preview);

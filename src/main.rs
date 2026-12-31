@@ -2694,6 +2694,8 @@ struct PhotosApp {
     // Upscale cache is valid only for the exact source revision and settings.
     upscale_cache_key: Option<UpscaleCacheKey>,
     upscale_cache_tex: Option<Texture2D>,
+    rcas_gpu_material: Option<Material>,
+    nis_gpu_material: Option<Material>,
     preview_source_revision: u64,
     sharpen_slider_dragging: bool,
     upscale_slider_dragging: bool,
@@ -3147,6 +3149,147 @@ fn shortcut_key_code(name: &str) -> Option<KeyCode> {
     })
 }
 
+const UPSCALE_VERTEX_SHADER: &str = r#"#version 100
+attribute vec3 position;
+attribute vec2 texcoord;
+attribute vec4 color0;
+varying lowp vec2 uv;
+varying lowp vec4 color;
+uniform mat4 Model;
+uniform mat4 Projection;
+void main() {
+    gl_Position = Projection * Model * vec4(position, 1.0);
+    color = color0 / 255.0;
+    uv = texcoord;
+}
+"#;
+
+const RCAS_FRAGMENT_SHADER: &str = r#"#version 100
+precision mediump float;
+varying vec2 uv;
+varying vec4 color;
+uniform sampler2D Texture;
+uniform vec2 u_texel_size;
+uniform float u_gain;
+uniform float u_clamp;
+void main() {
+    vec4 center_s = texture2D(Texture, uv);
+    if (u_gain <= 0.001 || center_s.a <= 0.01) {
+        gl_FragColor = center_s * color;
+        return;
+    }
+    vec3 c = center_s.rgb;
+    vec4 ns = texture2D(Texture, uv + vec2(0.0, -u_texel_size.y));
+    vec4 ss = texture2D(Texture, uv + vec2(0.0, u_texel_size.y));
+    vec4 ls = texture2D(Texture, uv + vec2(-u_texel_size.x, 0.0));
+    vec4 rs = texture2D(Texture, uv + vec2(u_texel_size.x, 0.0));
+    // Alpha-aware neighbor fallback to prevent junk RGB bleeding from transparent pixels
+    vec3 n = ns.a > 0.05 ? ns.rgb : c;
+    vec3 s = ss.a > 0.05 ? ss.rgb : c;
+    vec3 l = ls.a > 0.05 ? ls.rgb : c;
+    vec3 r = rs.a > 0.05 ? rs.rgb : c;
+    vec3 mn = min(min(min(n, s), min(l, r)), c);
+    vec3 mx = max(max(max(n, s), max(l, r)), c);
+    vec3 hit_min = mn / (4.0 * mx + 1e-4);
+    vec3 hit_max = (1.0 - mx) / (4.0 * mn - 4.0 - 1e-4);
+    vec3 lobe = max(-abs(max(hit_min, hit_max)), vec3(-0.1875)) * u_gain;
+    vec3 raw = (c + lobe * (n + s + l + r)) / (1.0 + 4.0 * lobe);
+    vec3 clamped = clamp(raw, mn, mx);
+    vec3 res = mix(raw, clamped, u_clamp);
+    gl_FragColor = vec4(clamp(res, 0.0, 1.0), center_s.a) * color;
+}
+"#;
+
+const NIS_FRAGMENT_SHADER: &str = r#"#version 100
+precision mediump float;
+varying vec2 uv;
+varying vec4 color;
+uniform sampler2D Texture;
+uniform vec2 u_texel_size;
+uniform float u_strength;
+void main() {
+    vec4 center_s = texture2D(Texture, uv);
+    if (u_strength <= 0.001 || center_s.a <= 0.01) {
+        gl_FragColor = center_s * color;
+        return;
+    }
+    vec3 c = center_s.rgb;
+    vec4 ns = texture2D(Texture, uv + vec2(0.0, -u_texel_size.y));
+    vec4 ss = texture2D(Texture, uv + vec2(0.0, u_texel_size.y));
+    vec4 ls = texture2D(Texture, uv + vec2(-u_texel_size.x, 0.0));
+    vec4 rs = texture2D(Texture, uv + vec2(u_texel_size.x, 0.0));
+    // Alpha-aware neighbor fallback to prevent junk RGB bleeding from transparent pixels
+    vec3 n = ns.a > 0.05 ? ns.rgb : c;
+    vec3 s = ss.a > 0.05 ? ss.rgb : c;
+    vec3 l = ls.a > 0.05 ? ls.rgb : c;
+    vec3 r = rs.a > 0.05 ? rs.rgb : c;
+    vec3 lw = vec3(0.299, 0.587, 0.114);
+    float gx = abs(dot(r, lw) - dot(l, lw));
+    float gy = abs(dot(s, lw) - dot(n, lw));
+    float wx = gx > gy ? 0.35 : 0.15;
+    float wy = gx > gy ? 0.15 : 0.35;
+    vec3 avg = wx * (l + r) + wy * (n + s);
+    vec3 detail = c - avg;
+    vec3 gate = mix(vec3(0.25), vec3(1.0), step(vec3(3.0 / 255.0), abs(detail)));
+    vec3 res = c + detail * u_strength * gate;
+    gl_FragColor = vec4(clamp(res, 0.0, 1.0), center_s.a) * color;
+}
+"#;
+
+fn alpha_blend_pipeline() -> PipelineParams {
+    use miniquad::{BlendFactor, BlendState, BlendValue, Equation};
+    PipelineParams {
+        color_blend: Some(BlendState::new(
+            Equation::Add,
+            BlendFactor::Value(BlendValue::SourceAlpha),
+            BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
+        )),
+        alpha_blend: Some(BlendState::new(
+            Equation::Add,
+            BlendFactor::Value(BlendValue::SourceAlpha),
+            BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
+        )),
+        ..Default::default()
+    }
+}
+
+fn load_rcas_gpu_material() -> Option<Material> {
+    load_material(
+        ShaderSource::Glsl {
+            vertex: UPSCALE_VERTEX_SHADER,
+            fragment: RCAS_FRAGMENT_SHADER,
+        },
+        MaterialParams {
+            pipeline_params: alpha_blend_pipeline(),
+            uniforms: vec![
+                UniformDesc::new("u_texel_size", UniformType::Float2),
+                UniformDesc::new("u_gain", UniformType::Float1),
+                UniformDesc::new("u_clamp", UniformType::Float1),
+            ],
+            ..Default::default()
+        },
+    )
+    .ok()
+}
+
+fn load_nis_gpu_material() -> Option<Material> {
+    load_material(
+        ShaderSource::Glsl {
+            vertex: UPSCALE_VERTEX_SHADER,
+            fragment: NIS_FRAGMENT_SHADER,
+        },
+        MaterialParams {
+            pipeline_params: alpha_blend_pipeline(),
+            uniforms: vec![
+                UniformDesc::new("u_texel_size", UniformType::Float2),
+                UniformDesc::new("u_strength", UniformType::Float1),
+            ],
+            ..Default::default()
+        },
+    )
+    .ok()
+}
+
 impl PhotosApp {
     fn new(initial_path: Option<PathBuf>, ui_font: Option<Font>) -> Self {
         let settings = AppSettings::load();
@@ -3200,6 +3343,8 @@ impl PhotosApp {
             overlay_composite_preview_dirty: true,
             upscale_cache_key: None,
             upscale_cache_tex: None,
+            rcas_gpu_material: load_rcas_gpu_material(),
+            nis_gpu_material: load_nis_gpu_material(),
             preview_source_revision: 0,
             sharpen_slider_dragging: false,
             upscale_slider_dragging: false,
@@ -4338,82 +4483,117 @@ impl PhotosApp {
     }
 
     fn apply_rcas_sharpen(img: &RgbaImage, sharpness: f32, anti_ringing: f32) -> RgbaImage {
+        use rayon::prelude::*;
         let w = img.width() as usize;
         let h = img.height() as usize;
         if w < 3 || h < 3 || sharpness <= 0.001 {
             return img.clone();
         }
+        const INV_255: f32 = 1.0 / 255.0;
         let src = img.as_raw();
-        let mut out = src.to_vec();
+        let row_bytes = w * 4;
+        let mut out = vec![0u8; src.len()];
         let gain = sharpness.clamp(0.0, 1.0) * 1.15;
         let clamp_strength = anti_ringing.clamp(0.0, 1.0);
-        let row_bytes = w * 4;
-        for y in 1..(h - 1) {
-            let row = y * row_bytes;
-            for x in 1..(w - 1) {
-                let idx = row + x * 4;
-                let n = idx - row_bytes;
-                let s = idx + row_bytes;
-                let l = idx - 4;
-                let r = idx + 4;
-                for c in 0..3 {
-                    let center = src[idx + c] as f32 / 255.0;
-                    let vn = src[n + c] as f32 / 255.0;
-                    let vs = src[s + c] as f32 / 255.0;
-                    let vl = src[l + c] as f32 / 255.0;
-                    let vr = src[r + c] as f32 / 255.0;
-                    let mn = vn.min(vs).min(vl).min(vr).min(center);
-                    let mx = vn.max(vs).max(vl).max(vr).max(center);
-                    // Contrast-adaptive weight: dampens sharpening at high-contrast edges to avoid halos
-                    let hit_min = mn / (4.0 * mx + 1e-4);
-                    let hit_max = (1.0 - mx) / (4.0 * mn - 4.0 - 1e-4);
-                    let lobe = (-hit_min.max(hit_max).abs()).max(-0.1875) * gain;
-                    let raw = (center + lobe * (vn + vs + vl + vr)) / (1.0 + 4.0 * lobe);
-                    let clamped = raw.clamp(mn, mx);
-                    let val = raw * (1.0 - clamp_strength) + clamped * clamp_strength;
-                    out[idx + c] = (val.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let one_minus_clamp = 1.0 - clamp_strength;
+        out.par_chunks_mut(row_bytes)
+            .enumerate()
+            .for_each(|(y, dst_row)| {
+                let row = y * row_bytes;
+                if y == 0 || y == h - 1 {
+                    dst_row.copy_from_slice(&src[row..row + row_bytes]);
+                    return;
                 }
-            }
-        }
+                // Copy left and right border pixels directly
+                dst_row[0..4].copy_from_slice(&src[row..row + 4]);
+                let last = (w - 1) * 4;
+                dst_row[last..last + 4].copy_from_slice(&src[row + last..row + last + 4]);
+                for x in 1..(w - 1) {
+                    let ox = x * 4;
+                    let idx = row + ox;
+                    let a = src[idx + 3];
+                    if a <= 3 {
+                        dst_row[ox..ox + 4].copy_from_slice(&src[idx..idx + 4]);
+                        continue;
+                    }
+                    let n = if src[idx - row_bytes + 3] > 12 { idx - row_bytes } else { idx };
+                    let s = if src[idx + row_bytes + 3] > 12 { idx + row_bytes } else { idx };
+                    let l = if src[idx - 4 + 3] > 12 { idx - 4 } else { idx };
+                    let r = if src[idx + 4 + 3] > 12 { idx + 4 } else { idx };
+                    for c in 0..3 {
+                        let center = src[idx + c] as f32 * INV_255;
+                        let vn = src[n + c] as f32 * INV_255;
+                        let vs = src[s + c] as f32 * INV_255;
+                        let vl = src[l + c] as f32 * INV_255;
+                        let vr = src[r + c] as f32 * INV_255;
+                        let mn = vn.min(vs).min(vl).min(vr).min(center);
+                        let mx = vn.max(vs).max(vl).max(vr).max(center);
+                        let hit_min = mn / (4.0 * mx + 1e-4);
+                        let hit_max = (1.0 - mx) / (4.0 * mn - 4.0 - 1e-4);
+                        let lobe = (-hit_min.max(hit_max).abs()).max(-0.1875) * gain;
+                        let raw = (center + lobe * (vn + vs + vl + vr)) / (1.0 + 4.0 * lobe);
+                        let clamped = raw.clamp(mn, mx);
+                        let val = raw * one_minus_clamp + clamped * clamp_strength;
+                        dst_row[ox + c] = (val.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    }
+                    dst_row[ox + 3] = a;
+                }
+            });
         RgbaImage::from_raw(img.width(), img.height(), out).unwrap_or_else(|| img.clone())
     }
 
     fn apply_nis_sharpen(img: &RgbaImage, sharpness: f32) -> RgbaImage {
+        use rayon::prelude::*;
         let w = img.width() as usize;
         let h = img.height() as usize;
         if w < 3 || h < 3 || sharpness <= 0.001 {
             return img.clone();
         }
         let src = img.as_raw();
-        let mut out = src.to_vec();
-        let k = sharpness.clamp(0.0, 1.0) * 0.9;
         let row_bytes = w * 4;
-        for y in 1..(h - 1) {
-            let row = y * row_bytes;
-            for x in 1..(w - 1) {
-                let idx = row + x * 4;
-                let n = idx - row_bytes;
-                let s = idx + row_bytes;
-                let l = idx - 4;
-                let r = idx + 4;
-                let luma = |i: usize| {
-                    0.299 * src[i] as f32 + 0.587 * src[i + 1] as f32 + 0.114 * src[i + 2] as f32
-                };
-                let gx = (luma(r) - luma(l)).abs();
-                let gy = (luma(s) - luma(n)).abs();
-                let (wx, wy) = if gx > gy { (0.35, 0.15) } else { (0.15, 0.35) };
-                for c in 0..3 {
-                    let center = src[idx + c] as f32;
-                    let avg = wx * (src[l + c] as f32 + src[r + c] as f32)
-                        + wy * (src[n + c] as f32 + src[s + c] as f32);
-                    let detail = center - avg;
-                    // Noise gate to avoid amplifying flat JPEG grain
-                    let gate = if detail.abs() < 3.0 { 0.25 } else { 1.0 };
-                    let val = center + detail * k * gate;
-                    out[idx + c] = val.clamp(0.0, 255.0).round() as u8;
+        let mut out = vec![0u8; src.len()];
+        let k = sharpness.clamp(0.0, 1.0) * 0.9;
+        out.par_chunks_mut(row_bytes)
+            .enumerate()
+            .for_each(|(y, dst_row)| {
+                let row = y * row_bytes;
+                if y == 0 || y == h - 1 {
+                    dst_row.copy_from_slice(&src[row..row + row_bytes]);
+                    return;
                 }
-            }
-        }
+                dst_row[0..4].copy_from_slice(&src[row..row + 4]);
+                let last = (w - 1) * 4;
+                dst_row[last..last + 4].copy_from_slice(&src[row + last..row + last + 4]);
+                for x in 1..(w - 1) {
+                    let ox = x * 4;
+                    let idx = row + ox;
+                    let a = src[idx + 3];
+                    if a <= 3 {
+                        dst_row[ox..ox + 4].copy_from_slice(&src[idx..idx + 4]);
+                        continue;
+                    }
+                    let n = if src[idx - row_bytes + 3] > 12 { idx - row_bytes } else { idx };
+                    let s = if src[idx + row_bytes + 3] > 12 { idx + row_bytes } else { idx };
+                    let l = if src[idx - 4 + 3] > 12 { idx - 4 } else { idx };
+                    let r = if src[idx + 4 + 3] > 12 { idx + 4 } else { idx };
+                    let luma = |i: usize| {
+                        0.299 * src[i] as f32 + 0.587 * src[i + 1] as f32 + 0.114 * src[i + 2] as f32
+                    };
+                    let gx = (luma(r) - luma(l)).abs();
+                    let gy = (luma(s) - luma(n)).abs();
+                    let (wx, wy) = if gx > gy { (0.35, 0.15) } else { (0.15, 0.35) };
+                    for c in 0..3 {
+                        let center = src[idx + c] as f32;
+                        let avg = wx * (src[l + c] as f32 + src[r + c] as f32)
+                            + wy * (src[n + c] as f32 + src[s + c] as f32);
+                        let detail = center - avg;
+                        let gate = if detail.abs() < 3.0 { 0.25 } else { 1.0 };
+                        let val = center + detail * k * gate;
+                        dst_row[ox + c] = val.clamp(0.0, 255.0).round() as u8;
+                    }
+                    dst_row[ox + 3] = a;
+                }
+            });
         RgbaImage::from_raw(img.width(), img.height(), out).unwrap_or_else(|| img.clone())
     }
 
@@ -4448,31 +4628,39 @@ impl PhotosApp {
                 let scaled = if self.settings.fsr_easu_enabled && factor > 1.0 {
                     let new_w = (img.width() as f32 * factor) as u32;
                     let new_h = (img.height() as f32 * factor) as u32;
-                    fast_resize(img, new_w, new_h, UpscaleFilter::Mitchell)
-                        .unwrap_or_else(|_| {
-                            imageops::resize(img, new_w, new_h, imageops::FilterType::CatmullRom)
-                        })
+                    fast_resize(img, new_w, new_h, UpscaleFilter::Mitchell).unwrap_or_else(|_| {
+                        imageops::resize(img, new_w, new_h, imageops::FilterType::CatmullRom)
+                    })
                 } else {
                     img.clone()
                 };
-                Self::apply_rcas_sharpen(
-                    &scaled,
-                    self.settings.fsr_rcas_sharpness,
-                    self.settings.fsr_anti_ringing,
-                )
+                // Skip CPU RCAS when GPU shader material is active (handled live at 0 ms in draw)
+                if self.rcas_gpu_material.is_some() {
+                    scaled
+                } else {
+                    Self::apply_rcas_sharpen(
+                        &scaled,
+                        self.settings.fsr_rcas_sharpness,
+                        self.settings.fsr_anti_ringing,
+                    )
+                }
             }
             UpscaleMode::Nis => {
                 let scaled = if factor > 1.0 {
                     let new_w = (img.width() as f32 * factor) as u32;
                     let new_h = (img.height() as f32 * factor) as u32;
-                    fast_resize(img, new_w, new_h, UpscaleFilter::Lanczos)
-                        .unwrap_or_else(|_| {
-                            imageops::resize(img, new_w, new_h, imageops::FilterType::Lanczos3)
-                        })
+                    fast_resize(img, new_w, new_h, UpscaleFilter::Lanczos).unwrap_or_else(|_| {
+                        imageops::resize(img, new_w, new_h, imageops::FilterType::Lanczos3)
+                    })
                 } else {
                     img.clone()
                 };
-                Self::apply_nis_sharpen(&scaled, self.settings.nis_sharpness)
+                // Skip CPU NIS when GPU shader material is active (handled live at 0 ms in draw)
+                if self.nis_gpu_material.is_some() {
+                    scaled
+                } else {
+                    Self::apply_nis_sharpen(&scaled, self.settings.nis_sharpness)
+                }
             }
         }
     }

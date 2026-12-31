@@ -801,8 +801,10 @@ impl PhotosApp {
                         if rcas_active {
                             self.settings.fsr_rcas_sharpness = rcas.clamp(0.0, 1.0);
                             changed = true;
-                            self.sharpen_slider_dragging = true;
-                            self.upscale_cache_key = None;
+                            if self.rcas_gpu_material.is_none() {
+                                self.sharpen_slider_dragging = true;
+                                self.upscale_cache_key = None;
+                            }
                         } else if self.sharpen_slider_dragging {
                             self.sharpen_slider_dragging = false;
                             self.refresh_preview_texture();
@@ -821,8 +823,10 @@ impl PhotosApp {
                         if clamp_active {
                             self.settings.fsr_anti_ringing = clamp.clamp(0.0, 1.0);
                             changed = true;
-                            self.sharpen_slider_dragging = true;
-                            self.upscale_cache_key = None;
+                            if self.rcas_gpu_material.is_none() {
+                                self.sharpen_slider_dragging = true;
+                                self.upscale_cache_key = None;
+                            }
                         } else if self.sharpen_slider_dragging {
                             self.sharpen_slider_dragging = false;
                             self.refresh_preview_texture();
@@ -874,8 +878,10 @@ impl PhotosApp {
                         if sharp_active {
                             self.settings.nis_sharpness = sharp.clamp(0.0, 1.0);
                             changed = true;
-                            self.sharpen_slider_dragging = true;
-                            self.upscale_cache_key = None;
+                            if self.nis_gpu_material.is_none() {
+                                self.sharpen_slider_dragging = true;
+                                self.upscale_cache_key = None;
+                            }
                         } else if self.sharpen_slider_dragging {
                             self.sharpen_slider_dragging = false;
                             self.refresh_preview_texture();
