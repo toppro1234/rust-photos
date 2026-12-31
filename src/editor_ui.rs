@@ -36,6 +36,13 @@ impl PhotosApp {
             );
             return;
         }
+        if !editing
+            && self.current_path.is_none()
+            && self.base_img.width() <= 1
+            && self.base_img.height() <= 1
+        {
+            return;
+        }
 
         let iw = self.base_img.width() as f32;
         let ih = self.base_img.height() as f32;

@@ -1445,7 +1445,13 @@ impl PhotosApp {
                 format!("{} B", bytes)
             }
         });
-        let info = {
+        let no_image_loaded = (self.mode == EditorMode::Single && !self.edit_has_image)
+            || (self.current_path.is_none()
+                && self.base_img.width() <= 1
+                && self.base_img.height() <= 1);
+        let info = if no_image_loaded {
+            String::new()
+        } else {
             let orig_w = self.base_img.width();
             let orig_h = self.base_img.height();
             let dims = if self.mode == EditorMode::Viewer

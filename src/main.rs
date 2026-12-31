@@ -42,7 +42,7 @@ use editor::{
     clone_stamp_line, draw_shape_arrow, draw_shape_callout, draw_shape_circle, draw_shape_diamond,
     draw_shape_heart, draw_shape_line, draw_shape_polygon, draw_shape_rectangle,
     draw_shape_right_arrow, draw_shape_star, draw_shape_triangle, flood_fill_rgba, invert_mask,
-    make_demo_photo, make_proxy, paint_mask_line, paint_mask_line_soft, paint_rgba_line,
+    make_proxy, paint_mask_line, paint_mask_line_soft, paint_rgba_line,
     Adjustments, LocalEffect,
 };
 use fast_image_resize as fr;
@@ -3302,13 +3302,13 @@ impl PhotosApp {
             .unwrap_or_else(|_| RgbaImage::new(32, 32));
         let logo_tex = rgba_to_tex_smooth(&logo_rgba);
 
-        let img = make_demo_photo();
-        let preview = make_proxy(&img, 2000);
-        let display_tex = rgba_to_tex(&preview);
-        let orig_tex = rgba_to_tex(&preview);
-        let mask_img = GrayImage::new(img.width(), img.height());
+        let img = RgbaImage::new(1, 1);
+        let preview = RgbaImage::new(1, 1);
+        let display_tex = Texture2D::empty();
+        let orig_tex = Texture2D::empty();
+        let mask_img = GrayImage::new(1, 1);
         let mask_tex = mask_to_tex(&mask_img);
-        let bg_mask_img = GrayImage::new(img.width(), img.height());
+        let bg_mask_img = GrayImage::new(1, 1);
         let bg_mask_tex = mask_to_tex(&bg_mask_img);
 
         let (thumb_tx, thumb_rx) = std::sync::mpsc::channel();
