@@ -2,7 +2,9 @@ use super::*;
 
 impl PhotosApp {
     pub(super) fn draw_library_panel(&mut self) {
-        self.library_options_popup_anchor = None;
+        if self.mode != EditorMode::Viewer {
+            self.library_options_popup_anchor = None;
+        }
         if is_mouse_button_released(MouseButton::Left) {
             self.library_resizing = false;
             self.library_split_resizing = false;
@@ -191,7 +193,8 @@ impl PhotosApp {
         }
         self.ui_blocked = prev_tab_blocked;
 
-        let footer_h = 30.0;
+        let show_footer = self.mode != EditorMode::Viewer;
+        let footer_h = if show_footer { 30.0 } else { 0.0 };
         let body_top = panel.y + 44.0;
         let body_bottom = (panel.y + panel.h - footer_h - 4.0).max(body_top + 1.0);
         let body_height = (body_bottom - body_top).max(1.0);
@@ -257,90 +260,92 @@ impl PhotosApp {
         }
         self.ui_blocked = prev_ui_blocked;
 
-        // Library bottom footer bar with Sort / Background / Thumbnail Size gear button
-        let footer_y = panel.y + panel.h - footer_h;
-        draw_line(
-            panel.x + 8.0,
-            footer_y,
-            panel.x + panel.w - 8.0,
-            footer_y,
-            1.0,
-            self.palette.border,
-        );
-        let sort_summary = self.fit_text_to_width(
-            self.library_sort_mode.label(),
-            (panel.w - 48.0).max(20.0),
-            10,
-        );
-        self.text(
-            &sort_summary,
-            panel.x + 10.0,
-            footer_y + 19.0,
-            10.5,
-            self.palette.text_muted,
-        );
-        let gear_rect = Rect::new(panel.x + panel.w - 30.0, footer_y + 3.0, 24.0, 24.0);
-        let gear_hov = !self.ui_blocked && gear_rect.contains(m);
-        let gear_hov_key = Self::anim_key("library_footer_gear_hov", &[]);
-        let gear_hov_t = self.anim_float(
-            gear_hov_key,
-            if self.library_options_open || gear_hov {
-                1.0
-            } else {
-                0.0
-            },
-            18.0,
-        );
-        if gear_hov_t > 0.01 {
-            let gear_bg = if self.library_options_open {
-                Color::new(
-                    self.palette.accent.r,
-                    self.palette.accent.g,
-                    self.palette.accent.b,
-                    0.45 * gear_hov_t,
-                )
-            } else {
-                Color::new(
-                    self.palette.btn_hover.r,
-                    self.palette.btn_hover.g,
-                    self.palette.btn_hover.b,
-                    self.palette.btn_hover.a * gear_hov_t,
-                )
-            };
-            draw_rounded_rect(gear_rect, 5.0, gear_bg);
-        }
-        {
-            let gx = gear_rect.x + gear_rect.w * 0.5;
-            let gy = gear_rect.y + gear_rect.h * 0.5;
-            let gcol = if self.library_options_open || gear_hov {
-                WHITE
-            } else {
-                self.palette.text_muted
-            };
-            draw_circle_lines(gx, gy, 5.0, 1.5, gcol);
-            draw_circle(gx, gy, 2.0, gcol);
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::FRAC_PI_4;
-                draw_line(
-                    gx + a.cos() * 5.2,
-                    gy + a.sin() * 5.2,
-                    gx + a.cos() * 7.6,
-                    gy + a.sin() * 7.6,
-                    1.5,
-                    gcol,
-                );
+        // Library bottom footer bar (hidden in Viewer — moved to Browser bottom bar)
+        if show_footer {
+            let footer_y = panel.y + panel.h - footer_h;
+            draw_line(
+                panel.x + 8.0,
+                footer_y,
+                panel.x + panel.w - 8.0,
+                footer_y,
+                1.0,
+                self.palette.border,
+            );
+            let sort_summary = self.fit_text_to_width(
+                self.library_sort_mode.label(),
+                (panel.w - 48.0).max(20.0),
+                10,
+            );
+            self.text(
+                &sort_summary,
+                panel.x + 10.0,
+                footer_y + 19.0,
+                10.5,
+                self.palette.text_muted,
+            );
+            let gear_rect = Rect::new(panel.x + panel.w - 30.0, footer_y + 3.0, 24.0, 24.0);
+            let gear_hov = !self.ui_blocked && gear_rect.contains(m);
+            let gear_hov_key = Self::anim_key("library_footer_gear_hov", &[]);
+            let gear_hov_t = self.anim_float(
+                gear_hov_key,
+                if self.library_options_open || gear_hov {
+                    1.0
+                } else {
+                    0.0
+                },
+                18.0,
+            );
+            if gear_hov_t > 0.01 {
+                let gear_bg = if self.library_options_open {
+                    Color::new(
+                        self.palette.accent.r,
+                        self.palette.accent.g,
+                        self.palette.accent.b,
+                        0.45 * gear_hov_t,
+                    )
+                } else {
+                    Color::new(
+                        self.palette.btn_hover.r,
+                        self.palette.btn_hover.g,
+                        self.palette.btn_hover.b,
+                        self.palette.btn_hover.a * gear_hov_t,
+                    )
+                };
+                draw_rounded_rect(gear_rect, 5.0, gear_bg);
             }
-        }
-        if gear_hov && is_mouse_button_pressed(MouseButton::Left) {
-            self.library_options_open = !self.library_options_open;
-        }
-        if !self.library_options_open {
-            self.draw_icon_tooltip(gear_rect, "Sort, background & thumbnail size");
-        }
+            {
+                let gx = gear_rect.x + gear_rect.w * 0.5;
+                let gy = gear_rect.y + gear_rect.h * 0.5;
+                let gcol = if self.library_options_open || gear_hov {
+                    WHITE
+                } else {
+                    self.palette.text_muted
+                };
+                draw_circle_lines(gx, gy, 5.0, 1.5, gcol);
+                draw_circle(gx, gy, 2.0, gcol);
+                for i in 0..8 {
+                    let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                    draw_line(
+                        gx + a.cos() * 5.2,
+                        gy + a.sin() * 5.2,
+                        gx + a.cos() * 7.6,
+                        gy + a.sin() * 7.6,
+                        1.5,
+                        gcol,
+                    );
+                }
+            }
+            if gear_hov && is_mouse_button_pressed(MouseButton::Left) {
+                self.library_options_open = !self.library_options_open;
+            }
+            if !self.library_options_open {
+                self.draw_icon_tooltip(gear_rect, "Sort, background & thumbnail size");
+            }
 
-        // Save anchor so draw_library_options_popup() renders on top of nav buttons & bottom bars
-        if self.library_options_open {
-            self.library_options_popup_anchor = Some((panel, gear_rect, footer_y, footer_h));
+            // Save anchor so draw_library_options_popup() renders on top of nav buttons & bottom bars
+            if self.library_options_open {
+                self.library_options_popup_anchor = Some((panel, gear_rect, footer_y, footer_h));
+            }
         }
 
         let splitter_line = Rect::new(panel.x + panel.w - 1.0, panel.y + 8.0, 1.0, panel.h - 16.0);
@@ -364,26 +369,45 @@ impl PhotosApp {
         if !self.library_options_open {
             return None;
         }
-        let (panel, _gear_rect, footer_y, footer_h) = self.library_options_popup_anchor?;
+        let (panel, gear_rect, footer_y, footer_h) = self.library_options_popup_anchor?;
         let tab_w = 20.0;
         let pop_w = 256.0;
         let radio_row_h = 22.0;
+        let thumb_opts_h = if self.mode == EditorMode::Viewer {
+            6.0 * 22.0 + 26.0 + 10.0
+        } else {
+            0.0
+        };
         let sort_h = LibrarySortMode::ALL.len() as f32 * radio_row_h + 12.0;
         let swatch_h = 24.0;
         let swatches_block_h = swatch_h * 2.0 + 6.0;
         let slider_block_h = 34.0;
-        let total_content_h =
-            10.0 + sort_h + 10.0 + swatches_block_h + 10.0 + slider_block_h + 10.0;
+        let total_content_h = 10.0
+            + thumb_opts_h
+            + sort_h
+            + 10.0
+            + swatches_block_h
+            + 10.0
+            + slider_block_h
+            + 10.0;
         let max_pop_h = (screen_height() - 72.0).max(180.0);
         let pop_h = total_content_h.min(max_pop_h);
-        let right_candidate = panel.x + panel.w + tab_w + 6.0;
-        let pop_x = if right_candidate + pop_w <= screen_width() - 10.0 {
-            right_candidate
+        let (pop_x, pop_y) = if self.mode == EditorMode::Viewer {
+            let x = (gear_rect.x + gear_rect.w - pop_w)
+                .clamp(10.0, (screen_width() - pop_w - 10.0).max(10.0));
+            let y = (footer_y - pop_h - 6.0).clamp(10.0, (screen_height() - pop_h - 10.0).max(10.0));
+            (x, y)
         } else {
-            (screen_width() - pop_w - 10.0).max(10.0)
+            let right_candidate = panel.x + panel.w + tab_w + 6.0;
+            let x = if right_candidate + pop_w <= screen_width() - 10.0 {
+                right_candidate
+            } else {
+                (screen_width() - pop_w - 10.0).max(10.0)
+            };
+            let y = (footer_y + footer_h - pop_h)
+                .clamp(10.0, (screen_height() - pop_h - 10.0).max(10.0));
+            (x, y)
         };
-        let pop_y =
-            (footer_y + footer_h - pop_h).clamp(10.0, (screen_height() - pop_h - 10.0).max(10.0));
         Some((Rect::new(pop_x, pop_y, pop_w, pop_h), total_content_h, sort_h))
     }
 
@@ -485,8 +509,91 @@ impl PhotosApp {
             let y_base = pop_y - self.library_options_scroll;
             let content_w = pop_w - 10.0 - inner_right_pad;
 
+            // Thumbnails checkboxes section (Viewer-only, PhotoScape X style)
+            let sort_y = if self.mode == EditorMode::Viewer {
+                let thumb_opts_h = 6.0 * 22.0 + 26.0;
+                let thumb_box = Rect::new(pop_x + 10.0, y_base + 10.0, content_w, thumb_opts_h);
+                draw_rounded_rect(thumb_box, 5.0, Color::from_rgba(18, 20, 26, 235));
+                draw_rounded_rect_lines(thumb_box, 5.0, 1.0, self.palette.border);
+                self.text(
+                    "Thumbnails",
+                    thumb_box.x + 8.0,
+                    thumb_box.y + 16.0,
+                    11.0,
+                    self.palette.text_muted,
+                );
+                let thumb_flags = [
+                    ("Fill", 0u8, self.thumb_fill),
+                    ("Show Filename", 1u8, self.thumb_show_filename),
+                    ("Show Number", 2u8, self.thumb_show_number),
+                    ("Show Border", 3u8, self.thumb_show_border),
+                    ("Tilt", 4u8, self.thumb_tilt),
+                    ("Spacing", 5u8, self.thumb_spacing),
+                ];
+                for (i, (label, id, checked)) in thumb_flags.iter().enumerate() {
+                    let rr = Rect::new(
+                        thumb_box.x + 4.0,
+                        thumb_box.y + 22.0 + i as f32 * 22.0,
+                        thumb_box.w - 8.0,
+                        22.0,
+                    );
+                    let hov = can_click_item && !sb_hit.contains(m) && rr.contains(m);
+                    if hov {
+                        draw_rounded_rect(rr, 4.0, self.palette.btn_hover);
+                    }
+                    let cb = Rect::new(rr.x + 6.0, rr.y + 4.0, 14.0, 14.0);
+                    draw_rounded_rect(
+                        cb,
+                        3.0,
+                        if *checked {
+                            self.palette.accent
+                        } else {
+                            Color::from_rgba(12, 13, 18, 230)
+                        },
+                    );
+                    draw_rounded_rect_lines(
+                        cb,
+                        3.0,
+                        1.1,
+                        if *checked {
+                            self.palette.accent_bright
+                        } else {
+                            self.palette.border
+                        },
+                    );
+                    if *checked {
+                        draw_line(cb.x + 3.0, cb.y + 7.2, cb.x + 5.8, cb.y + 10.2, 1.6, WHITE);
+                        draw_line(cb.x + 5.8, cb.y + 10.2, cb.x + 11.0, cb.y + 4.0, 1.6, WHITE);
+                    }
+                    self.text(
+                        label,
+                        cb.x + 20.0,
+                        rr.y + 15.0,
+                        11.5,
+                        if *checked || hov {
+                            WHITE
+                        } else {
+                            self.palette.text_primary
+                        },
+                    );
+                    if hov && is_mouse_button_pressed(MouseButton::Left) {
+                        match id {
+                            0 => self.thumb_fill = !self.thumb_fill,
+                            1 => self.thumb_show_filename = !self.thumb_show_filename,
+                            2 => self.thumb_show_number = !self.thumb_show_number,
+                            3 => self.thumb_show_border = !self.thumb_show_border,
+                            4 => self.thumb_tilt = !self.thumb_tilt,
+                            _ => self.thumb_spacing = !self.thumb_spacing,
+                        }
+                    }
+                }
+                thumb_box.y + thumb_box.h + 10.0
+            } else {
+                y_base + 10.0
+            };
+
             // Inner sort box
-            let sort_box = Rect::new(pop_x + 10.0, y_base + 10.0, content_w, sort_h);
+            let sort_box = Rect::new(pop_x + 10.0, sort_y, content_w, sort_h);
             draw_rounded_rect(sort_box, 5.0, Color::from_rgba(18, 20, 26, 235));
             draw_rounded_rect_lines(sort_box, 5.0, 1.0, self.palette.border);
             for (i, &mode) in LibrarySortMode::ALL.iter().enumerate() {
@@ -1182,11 +1289,10 @@ impl PhotosApp {
             cx += btn_s + 4.0;
         }
 
-        // Right-side controls: Grid / List view icons + Filter dropdown button
-        let list_btn = Rect::new(right - 8.0 - btn_s, by, btn_s, btn_s);
-        let grid_btn = Rect::new(list_btn.x - 4.0 - btn_s, by, btn_s, btn_s);
+        // Right-side controls: Unified 4-mode icons (Grid | List | Loupe | Fullscreen) + Filter dropdown
+        let mode_left_x = self.draw_viewer_mode_icons(right - 8.0, by, btn_s, filter_blocking);
         let filter_w = 132.0;
-        let filter_rect = Rect::new(grid_btn.x - 10.0 - filter_w, by, filter_w, btn_s);
+        let filter_rect = Rect::new(mode_left_x - 10.0 - filter_w, by, filter_w, btn_s);
 
         // Clickable breadcrumb path bar in the middle
         let path_x = cx + 6.0;
@@ -1353,69 +1459,6 @@ impl PhotosApp {
             self.browser_filter_open = !self.browser_filter_open;
         }
 
-        // Grid / List toggle buttons (PhotoScape X style icons)
-        for (rect, is_grid, tip) in [
-            (grid_btn, true, "Grid view"),
-            (list_btn, false, "List view"),
-        ] {
-            let active = (is_grid && self.browser_view_mode == BrowserViewMode::Grid)
-                || (!is_grid && self.browser_view_mode == BrowserViewMode::List);
-            let hov = !prev_blocked && !filter_blocking && rect.contains(m);
-            if active {
-                draw_rounded_rect(
-                    rect,
-                    6.0,
-                    Color::new(
-                        self.palette.accent.r,
-                        self.palette.accent.g,
-                        self.palette.accent.b,
-                        0.32,
-                    ),
-                );
-                draw_rounded_rect_lines(rect, 6.0, 1.2, self.palette.accent_bright);
-            } else if hov {
-                draw_rounded_rect(rect, 6.0, self.palette.btn_hover);
-            }
-            let ic = if active {
-                self.palette.accent_bright
-            } else {
-                self.palette.text_muted
-            };
-            if is_grid {
-                // 2x2 grid icon
-                let gx = rect.x + 7.0;
-                let gy = rect.y + 7.0;
-                for r in 0..2 {
-                    for c in 0..2 {
-                        draw_rectangle_lines(
-                            gx + c as f32 * 7.0,
-                            gy + r as f32 * 7.0,
-                            5.0,
-                            5.0,
-                            1.2,
-                            ic,
-                        );
-                    }
-                }
-            } else {
-                // 3 horizontal list rows icon
-                for r in 0..3 {
-                    let ly = rect.y + 8.5 + r as f32 * 4.5;
-                    draw_line(rect.x + 7.0, ly, rect.x + rect.w - 7.0, ly, 1.4, ic);
-                }
-            }
-            if hov && is_mouse_button_pressed(MouseButton::Left) {
-                self.browser_view_mode = if is_grid {
-                    BrowserViewMode::Grid
-                } else {
-                    BrowserViewMode::List
-                };
-            }
-            if !filter_blocking {
-                self.draw_icon_tooltip(rect, tip);
-            }
-        }
-
         // ── Main Content Area (Grid or List) ──
         if filter_blocking {
             self.ui_blocked = true;
@@ -1445,15 +1488,29 @@ impl PhotosApp {
         }
         self.ui_blocked = prev_blocked;
 
-        // ── Browser Bottom Bar (count, sort label, thumbnail size slider, options gear) ──
+        // ── Browser Bottom Bar (count, sort label, thumbnail size slider) ──
         let fbar = Rect::new(left, footer_y, area_w, footer_h);
         draw_glass_panel(fbar, 10.0, &self.palette, false);
-        let count_lbl = format!(
-            "{} {}  •  {}",
-            filtered.len(),
-            if filtered.len() == 1 { "item" } else { "items" },
-            self.library_sort_mode.label()
-        );
+        let selected_count = filtered
+            .iter()
+            .filter(|p| self.browser_selected_paths.contains(*p))
+            .count();
+        let count_lbl = if selected_count > 1 {
+            format!(
+                "{} {}  •  {} selected  •  {}",
+                filtered.len(),
+                if filtered.len() == 1 { "item" } else { "items" },
+                selected_count,
+                self.library_sort_mode.label()
+            )
+        } else {
+            format!(
+                "{} {}  •  {}",
+                filtered.len(),
+                if filtered.len() == 1 { "item" } else { "items" },
+                self.library_sort_mode.label()
+            )
+        };
         let count_fit = self.fit_text_to_width(&count_lbl, (area_w - 230.0).max(40.0), 12);
         self.text(
             &count_fit,
@@ -1463,9 +1520,12 @@ impl PhotosApp {
             self.palette.text_muted,
         );
 
-        // Size slider on right side of bottom bar
+        // Reset popup anchor for Viewer before drawing bottom bar gear
+        self.library_options_popup_anchor = None;
+
+        // Size slider + options gear on right side of bottom bar
         let slider_w = 130.0;
-        let slider_x = right - 16.0 - slider_w;
+        let slider_x = right - 44.0 - slider_w;
         let slider_y = fbar.y + fbar.h * 0.5;
         let slider_hit = Rect::new(slider_x - 6.0, slider_y - 11.0, slider_w + 12.0, 22.0);
         if !prev_blocked
@@ -1503,6 +1563,44 @@ impl PhotosApp {
             11.0,
             self.palette.text_muted,
         );
+
+        let gear_r = Rect::new(right - 34.0, fbar.y + 7.0, 24.0, 24.0);
+        let gear_hov = !prev_blocked && !filter_blocking && gear_r.contains(m);
+        if gear_hov || self.library_options_open {
+            draw_rounded_rect(
+                gear_r,
+                5.0,
+                if self.library_options_open {
+                    Color::new(
+                        self.palette.accent.r,
+                        self.palette.accent.g,
+                        self.palette.accent.b,
+                        0.45,
+                    )
+                } else {
+                    self.palette.btn_hover
+                },
+            );
+        }
+        draw_gear_icon(
+            gear_r.x + gear_r.w * 0.5,
+            gear_r.y + gear_r.h * 0.5,
+            7.0,
+            if self.library_options_open || gear_hov {
+                WHITE
+            } else {
+                self.palette.text_muted
+            },
+        );
+        if gear_hov && is_mouse_button_pressed(MouseButton::Left) {
+            self.library_options_open = !self.library_options_open;
+        }
+        if !self.library_options_open && !filter_blocking {
+            self.draw_icon_tooltip(gear_r, "Thumbnails, sort & background");
+        }
+        if self.library_options_open {
+            self.library_options_popup_anchor = Some((fbar, gear_r, footer_y, footer_h));
+        }
 
         // ── Floating Filter Dropdown Popup (drawn last so it overlays grid/list) ──
         if self.browser_filter_open {
@@ -1577,6 +1675,75 @@ impl PhotosApp {
         }
     }
 
+    fn handle_browser_item_click(&mut self, path: &Path, paths: &[PathBuf]) -> Option<PathBuf> {
+        let ctrl_down =
+            is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        let shift_down =
+            is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+
+        if shift_down {
+            let anchor = self
+                .browser_selection_anchor
+                .clone()
+                .or_else(|| self.browser_selected_path.clone());
+            if let (Some(anchor_path), Some(target_idx)) = (
+                anchor,
+                paths.iter().position(|p| p == path),
+            ) {
+                if let Some(anchor_idx) = paths.iter().position(|p| p == &anchor_path) {
+                    if !ctrl_down {
+                        self.browser_selected_paths.clear();
+                    }
+                    let (lo, hi) = if anchor_idx <= target_idx {
+                        (anchor_idx, target_idx)
+                    } else {
+                        (target_idx, anchor_idx)
+                    };
+                    for p in &paths[lo..=hi] {
+                        self.browser_selected_paths.insert(p.clone());
+                    }
+                    self.browser_selected_path = Some(path.to_path_buf());
+                    self.browser_last_click = None;
+                    return None;
+                }
+            }
+            self.browser_selected_paths.clear();
+            self.browser_selected_paths.insert(path.to_path_buf());
+            self.browser_selection_anchor = Some(path.to_path_buf());
+            self.browser_selected_path = Some(path.to_path_buf());
+            self.browser_last_click = None;
+            return None;
+        }
+
+        if ctrl_down {
+            if !self.browser_selected_paths.insert(path.to_path_buf()) {
+                self.browser_selected_paths.remove(path);
+            }
+            self.browser_selection_anchor = Some(path.to_path_buf());
+            self.browser_selected_path = Some(path.to_path_buf());
+            self.browser_last_click = None;
+            return None;
+        }
+
+        let now = get_time();
+        let is_double = self
+            .browser_last_click
+            .as_ref()
+            .map(|(p, t)| p == path && now - *t <= 0.42)
+            .unwrap_or(false);
+        self.browser_selected_paths.clear();
+        self.browser_selected_paths.insert(path.to_path_buf());
+        self.browser_selection_anchor = Some(path.to_path_buf());
+        self.browser_selected_path = Some(path.to_path_buf());
+        if is_double {
+            self.browser_last_click = None;
+            Some(path.to_path_buf())
+        } else {
+            self.browser_last_click = Some((path.to_path_buf(), now));
+            None
+        }
+    }
+
     fn draw_browser_grid(&mut self, area: Rect, paths: &[PathBuf]) {
         let m = vec2(mouse_position().0, mouse_position().1);
         let ctrl_down =
@@ -1589,19 +1756,13 @@ impl PhotosApp {
                     (self.library_thumb_size + wheel * 10.0).clamp(48.0, 180.0);
                 ctrl_consumed = true;
             }
-            if is_mouse_button_pressed(MouseButton::Left) {
-                self.library_thumb_size = (self.library_thumb_size + 18.0).clamp(48.0, 180.0);
-                ctrl_consumed = true;
-            } else if is_mouse_button_pressed(MouseButton::Right) {
-                self.library_thumb_size = (self.library_thumb_size - 18.0).clamp(48.0, 180.0);
-                ctrl_consumed = true;
-            }
         }
 
-        let gap = 10.0;
+        let gap = if self.thumb_spacing { 10.0 } else { 2.0 };
         let thumb_s = self.library_thumb_size.clamp(48.0, 180.0);
-        let tile_w = thumb_s + 22.0;
-        let tile_h = thumb_s + 38.0;
+        let name_h = if self.thumb_show_filename { 22.0 } else { 6.0 };
+        let tile_w = thumb_s + if self.thumb_spacing { 22.0 } else { 8.0 };
+        let tile_h = thumb_s + 16.0 + name_h;
         let cols = (((area.w - 22.0 + gap) / (tile_w + gap)).floor() as usize).max(1);
         let actual_w = ((area.w - 22.0 - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
             .max(60.0);
@@ -1632,6 +1793,7 @@ impl PhotosApp {
         )));
 
         let mut open_target: Option<PathBuf> = None;
+        let mut hit_any_item = false;
         for (i, path) in paths[start..end].iter().enumerate() {
             let abs_idx = start + i;
             let row = i / cols;
@@ -1639,7 +1801,7 @@ impl PhotosApp {
             let x = area.x + 8.0 + col as f32 * (actual_w + gap);
             let y = area.y + 8.0 + row as f32 * (tile_h + gap);
             let tile = Rect::new(x, y, actual_w, tile_h);
-            let selected = self.browser_selected_path.as_ref() == Some(path);
+            let selected = self.browser_selected_paths.contains(path);
             let hov = !self.ui_blocked && tile.contains(m);
 
             draw_rounded_rect(
@@ -1660,12 +1822,14 @@ impl PhotosApp {
             );
             if selected {
                 draw_rounded_rect_lines(tile, 8.0, 2.0, self.palette.accent_bright);
+            } else if self.thumb_show_border {
+                draw_rounded_rect_lines(tile, 8.0, 1.0, self.palette.border);
             }
 
             // Thumbnail box
             let img_box = Rect::new(
                 tile.x + (tile.w - thumb_s) * 0.5,
-                tile.y + 10.0,
+                tile.y + 8.0,
                 thumb_s,
                 thumb_s,
             );
@@ -1675,69 +1839,100 @@ impl PhotosApp {
                 let tw = tex.width();
                 let th = tex.height();
                 if tw > 0.0 && th > 0.0 {
-                    let s = (img_box.w / tw).min(img_box.h / th);
-                    let dw = tw * s;
-                    let dh = th * s;
-                    draw_texture_ex(
-                        &tex,
-                        img_box.x + (img_box.w - dw) * 0.5,
-                        img_box.y + (img_box.h - dh) * 0.5,
-                        WHITE,
-                        DrawTextureParams {
-                            dest_size: Some(vec2(dw, dh)),
-                            ..Default::default()
-                        },
-                    );
+                    let tilt_rad = if self.thumb_tilt {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        path.hash(&mut h);
+                        let v = ((h.finish() % 1000) as f32 / 1000.0) * 2.0 - 1.0;
+                        v * 0.095
+                    } else {
+                        0.0
+                    };
+                    if self.thumb_fill {
+                        let box_aspect = img_box.w / img_box.h.max(1.0);
+                        let tex_aspect = tw / th;
+                        let src_rect = if tex_aspect > box_aspect {
+                            let sw = th * box_aspect;
+                            Rect::new((tw - sw) * 0.5, 0.0, sw, th)
+                        } else {
+                            let sh = tw / box_aspect;
+                            Rect::new(0.0, (th - sh) * 0.5, tw, sh)
+                        };
+                        draw_texture_ex(
+                            &tex,
+                            img_box.x,
+                            img_box.y,
+                            WHITE,
+                            DrawTextureParams {
+                                source: Some(src_rect),
+                                dest_size: Some(vec2(img_box.w, img_box.h)),
+                                rotation: tilt_rad,
+                                ..Default::default()
+                            },
+                        );
+                    } else {
+                        let s = (img_box.w / tw).min(img_box.h / th);
+                        let dw = tw * s;
+                        let dh = th * s;
+                        draw_texture_ex(
+                            &tex,
+                            img_box.x + (img_box.w - dw) * 0.5,
+                            img_box.y + (img_box.h - dh) * 0.5,
+                            WHITE,
+                            DrawTextureParams {
+                                dest_size: Some(vec2(dw, dh)),
+                                rotation: tilt_rad,
+                                ..Default::default()
+                            },
+                        );
+                    }
                 }
             }
 
             // Index badge (1, 2, 3...) like PhotoScape X
-            let num_s = format!("{}", abs_idx + 1);
-            self.text(
-                &num_s,
-                tile.x + 6.0,
-                tile.y + 14.0,
-                10.5,
-                self.palette.text_muted,
-            );
+            if self.thumb_show_number {
+                let num_s = format!("{}", abs_idx + 1);
+                self.text(
+                    &num_s,
+                    tile.x + 6.0,
+                    tile.y + 14.0,
+                    10.5,
+                    self.palette.text_muted,
+                );
+            }
 
             // Filename
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let fit = self.fit_text_to_width(&name, tile.w - 12.0, 11);
-            let nw = measure_text(&fit, self.ui_font.as_ref(), 11, 1.0).width;
-            self.text(
-                &fit,
-                tile.x + (tile.w - nw) * 0.5,
-                tile.y + tile.h - 10.0,
-                11.0,
-                self.palette.text_primary,
-            );
+            if self.thumb_show_filename {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let fit = self.fit_text_to_width(&name, tile.w - 12.0, 11);
+                let nw = measure_text(&fit, self.ui_font.as_ref(), 11, 1.0).width;
+                self.text(
+                    &fit,
+                    tile.x + (tile.w - nw) * 0.5,
+                    tile.y + tile.h - 10.0,
+                    11.0,
+                    self.palette.text_primary,
+                );
+            }
 
-            if hov && !ctrl_down && is_mouse_button_pressed(MouseButton::Left) {
-                let now = get_time();
-                let is_double = self
-                    .browser_last_click
-                    .as_ref()
-                    .map(|(p, t)| p == path && now - *t <= 0.42)
-                    .unwrap_or(false);
-                self.browser_selected_path = Some(path.clone());
-                if is_double {
-                    self.browser_last_click = None;
-                    open_target = Some(path.clone());
-                } else {
-                    self.browser_last_click = Some((path.clone(), now));
+            if hov && is_mouse_button_pressed(MouseButton::Left) {
+                hit_any_item = true;
+                if let Some(target) = self.handle_browser_item_click(path, paths) {
+                    open_target = Some(target);
                 }
             }
         }
         gl.quad_gl.scissor(None);
 
+        let mut hit_scrollbar = false;
         if let Some((track, thumb, max_scroll)) =
             library_scrollbar(area, total_rows, visible_rows, self.browser_grid_scroll)
         {
             if !self.ui_blocked && is_mouse_button_pressed(MouseButton::Left) && track.contains(m) {
+                hit_scrollbar = true;
                 self.browser_grid_scrolling = true;
                 self.browser_grid_drag_offset = if thumb.contains(m) {
                     m.y - thumb.y
@@ -1752,6 +1947,22 @@ impl PhotosApp {
             }
             draw_rounded_rect(track, 1.5, self.palette.track_bg);
             draw_rounded_rect(thumb, 1.5, self.palette.accent_bright);
+        }
+
+        let shift_down =
+            is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+        if !self.ui_blocked
+            && !hit_any_item
+            && !hit_scrollbar
+            && !ctrl_down
+            && !shift_down
+            && area.contains(m)
+            && is_mouse_button_pressed(MouseButton::Left)
+        {
+            self.browser_selected_paths.clear();
+            self.browser_selected_path = None;
+            self.browser_selection_anchor = None;
+            self.browser_last_click = None;
         }
 
         if let Some(p) = open_target {
@@ -1811,6 +2022,7 @@ impl PhotosApp {
         )));
 
         let mut open_target: Option<PathBuf> = None;
+        let mut hit_any_item = false;
         for (i, path) in paths[start..end].iter().enumerate() {
             let abs_idx = start + i;
             let row = Rect::new(
@@ -1819,7 +2031,7 @@ impl PhotosApp {
                 area.w - 18.0,
                 row_h - 2.0,
             );
-            let selected = self.browser_selected_path.as_ref() == Some(path);
+            let selected = self.browser_selected_paths.contains(path);
             let hov = !self.ui_blocked && row.contains(m);
             if selected {
                 draw_rounded_rect(
@@ -1912,28 +2124,41 @@ impl PhotosApp {
             }
 
             if hov && is_mouse_button_pressed(MouseButton::Left) {
-                let now = get_time();
-                let is_double = self
-                    .browser_last_click
-                    .as_ref()
-                    .map(|(p, t)| p == path && now - *t <= 0.42)
-                    .unwrap_or(false);
-                self.browser_selected_path = Some(path.clone());
-                if is_double {
-                    self.browser_last_click = None;
-                    open_target = Some(path.clone());
-                } else {
-                    self.browser_last_click = Some((path.clone(), now));
+                hit_any_item = true;
+                if let Some(target) = self.handle_browser_item_click(path, paths) {
+                    open_target = Some(target);
                 }
             }
         }
         gl.quad_gl.scissor(None);
 
+        let mut hit_scrollbar = false;
         if let Some((track, thumb, _)) =
             library_scrollbar(rows_area, paths.len(), visible_rows, self.browser_list_scroll)
         {
+            if !self.ui_blocked && is_mouse_button_pressed(MouseButton::Left) && track.contains(m) {
+                hit_scrollbar = true;
+            }
             draw_rounded_rect(track, 1.5, self.palette.track_bg);
             draw_rounded_rect(thumb, 1.5, self.palette.accent_bright);
+        }
+
+        let ctrl_down =
+            is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        let shift_down =
+            is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+        if !self.ui_blocked
+            && !hit_any_item
+            && !hit_scrollbar
+            && !ctrl_down
+            && !shift_down
+            && area.contains(m)
+            && is_mouse_button_pressed(MouseButton::Left)
+        {
+            self.browser_selected_paths.clear();
+            self.browser_selected_path = None;
+            self.browser_selection_anchor = None;
+            self.browser_last_click = None;
         }
 
         if let Some(p) = open_target {

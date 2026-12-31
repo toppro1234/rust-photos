@@ -991,6 +991,143 @@ impl PhotosApp {
         }
     }
 
+    /// Right-side info panel for Fullscreen Photo View.
+    /// Slides down from the top (anim 0 -> 1) and retracts back up the exact same path (1 -> 0).
+    /// Returns true if the pointer clicked inside the panel (consumed).
+    pub(super) fn draw_fullscreen_info_panel(&mut self, anim: f32, m: Vec2) -> bool {
+        let sw = screen_width();
+        let sh = screen_height();
+        let panel_w = 340.0_f32.min((sw - 40.0).max(220.0));
+        let panel_h = (sh - 168.0).clamp(240.0, 560.0);
+        let target_y = 48.0;
+        let eased = 1.0 - (1.0 - anim.clamp(0.0, 1.0)).powi(3);
+        let start_y = -panel_h - 12.0;
+        let panel_y = start_y + (target_y - start_y) * eased;
+        let panel_x = (sw - panel_w - 72.0).max(12.0);
+        let panel = Rect::new(panel_x, panel_y, panel_w, panel_h);
+
+        draw_rounded_rect(panel, 10.0, Color::from_rgba(22, 24, 30, 238));
+        draw_rounded_rect_lines(panel, 10.0, 1.0, self.palette.border);
+
+        // Close (X) button inside top-right corner of the info panel
+        let close_r = Rect::new(panel.x + panel.w - 30.0, panel.y + 8.0, 22.0, 22.0);
+        let close_hov = !self.ui_blocked && close_r.contains(m);
+        if close_hov {
+            draw_rounded_rect(close_r, 5.0, self.palette.btn_hover);
+        }
+        let ccx = close_r.x + close_r.w * 0.5;
+        let ccy = close_r.y + close_r.h * 0.5;
+        let xc = if close_hov { WHITE } else { self.palette.text_muted };
+        draw_line(ccx - 4.5, ccy - 4.5, ccx + 4.5, ccy + 4.5, 1.5, xc);
+        draw_line(ccx + 4.5, ccy - 4.5, ccx - 4.5, ccy + 4.5, 1.5, xc);
+        if close_hov && is_mouse_button_pressed(MouseButton::Left) {
+            self.viewer_fs_info_open = false;
+            return true;
+        }
+
+        // Collect file info rows
+        let name = self
+            .current_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("Image")
+            .to_string();
+        let location = self
+            .current_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "—".to_string());
+        let dims = format!("{} × {}", self.base_img.width(), self.base_img.height());
+        let file_size = self
+            .current_file_size
+            .map(|bytes| {
+                let kb = bytes as f64 / 1024.0;
+                if kb >= 1024.0 {
+                    format!("{:.2} MB ({} B)", kb / 1024.0, bytes)
+                } else {
+                    format!("{:.1} KB ({} B)", kb, bytes)
+                }
+            })
+            .unwrap_or_else(|| "—".to_string());
+
+        let mut rows: Vec<(String, String)> = vec![
+            ("Name".into(), name),
+            ("Location".into(), location),
+            ("Dimensions".into(), dims),
+            ("File Size".into(), file_size),
+        ];
+
+        let mut y = panel.y + 30.0;
+        self.text("File", panel.x + 14.0, y, 12.0, self.palette.text_primary);
+        y += 22.0;
+
+        let val_x = panel.x + 104.0;
+        let val_max_w = (panel.x + panel.w - val_x - 14.0).max(60.0);
+        for (k, v) in &rows {
+            self.text(k, panel.x + 24.0, y, 11.5, self.palette.text_muted);
+            let fit_v = self.fit_text_to_width(v, val_max_w, 11);
+            self.text(&fit_v, val_x, y, 11.5, self.palette.text_primary);
+            y += 21.0;
+        }
+
+        y += 10.0;
+        self.text("Metadata", panel.x + 14.0, y, 12.0, self.palette.text_primary);
+        y += 22.0;
+        if self.exif_info.is_empty() {
+            self.text("(Empty)", panel.x + 24.0, y, 11.5, self.palette.text_muted);
+        } else {
+            let max_y = panel.y + panel.h - 48.0;
+            for (k, v) in &self.exif_info {
+                if y > max_y {
+                    break;
+                }
+                let fit_k = self.fit_text_to_width(k, 74.0, 11);
+                self.text(&fit_k, panel.x + 24.0, y, 11.5, self.palette.text_muted);
+                let fit_v = self.fit_text_to_width(v, val_max_w, 11);
+                self.text(&fit_v, val_x, y, 11.5, self.palette.text_primary);
+                y += 20.0;
+                rows.push((k.clone(), v.clone()));
+            }
+        }
+
+        // Bottom "Copy to Clipboard" button
+        let copy_btn = Rect::new(panel.x + panel.w - 134.0, panel.y + panel.h - 36.0, 120.0, 26.0);
+        let copy_hov = !self.ui_blocked && copy_btn.contains(m);
+        draw_rounded_rect(
+            copy_btn,
+            6.0,
+            if copy_hov {
+                self.palette.btn_hover
+            } else {
+                Color::from_rgba(38, 42, 50, 235)
+            },
+        );
+        draw_rounded_rect_lines(copy_btn, 6.0, 1.0, self.palette.border);
+        let clbl = "Copy to Clipboard";
+        let cw = measure_text(clbl, self.ui_font.as_ref(), 11, 1.0).width;
+        self.text(
+            clbl,
+            copy_btn.x + (copy_btn.w - cw) * 0.5,
+            copy_btn.y + 17.0,
+            11.0,
+            self.palette.text_primary,
+        );
+        if copy_hov && is_mouse_button_pressed(MouseButton::Left) {
+            let mut summary = String::new();
+            for (k, v) in &rows {
+                summary.push_str(&format!("{}: {}\n", k, v));
+            }
+            if copy_text_to_clipboard(summary.trim_end()).is_ok() {
+                self.set_toast("Copied photo info to clipboard");
+            }
+            return true;
+        }
+
+        panel.contains(m) && is_mouse_button_pressed(MouseButton::Left)
+    }
+
     fn ocr_panel_layout(&self) -> (Vec2, f32, f32) {
         let sw = screen_width();
         let sh = screen_height();
@@ -1338,7 +1475,12 @@ impl PhotosApp {
         }
         let left = self.canvas_left();
         let cw = (self.canvas_right() - left).max(0.0);
-        let strip = Rect::new(left, screen_height() - 122.0, cw, 68.0);
+        let strip = Rect::new(
+            left,
+            screen_height() - 122.0 + self.viewer_fs_bottom_y_offset,
+            cw,
+            68.0,
+        );
         draw_glass_panel(strip, self.settings.corner_radius, &self.palette, false);
 
         let cur_idx = self
@@ -1475,7 +1617,7 @@ impl PhotosApp {
         if draw_nav_icon(self, close_r, 0, true) {
             self.request_photo_action(PendingPhotoAction::Close);
         }
-        self.draw_icon_tooltip(close_r, "Close photo (back to browser)");
+        self.draw_shortcut_tooltip(close_r, "Close photo (back to browser)", ShortcutAction::ClosePhoto);
 
         let has_folder = !self.folder_images.is_empty();
         let prev_r = Rect::new(close_r.x + bs + 4.0, by, bs, bs);
@@ -1547,10 +1689,16 @@ impl PhotosApp {
                     }
                 }
             }
-            self.draw_icon_tooltip(rect, tip);
+            if is_split {
+                self.draw_shortcut_tooltip(rect, tip, ShortcutAction::ToggleSplitView);
+            } else {
+                self.draw_icon_tooltip(rect, tip);
+            }
         }
 
-        // Right counter (e.g. "2 / 4")
+        // Right counter (left of the 4 view-mode icons)
+        let right_edge = bar.x + bar.w - 8.0;
+        let mode_cluster_w = 26.0 * 4.0 + 4.0 * 3.0;
         if has_folder {
             if let Some(pos) = self
                 .current_path
@@ -1561,18 +1709,140 @@ impl PhotosApp {
                 let tw = measure_text(&lbl, self.ui_font.as_ref(), 12, 1.0).width;
                 self.text(
                     &lbl,
-                    bar.x + bar.w - tw - 12.0,
+                    right_edge - mode_cluster_w - tw - 14.0,
                     bar.y + 21.0,
                     12.0,
                     self.palette.text_muted,
                 );
             }
         }
+        // Unified PhotoScape X 4-mode icons: Grid | List | Loupe | Fullscreen
+        self.draw_viewer_mode_icons(right_edge, by, bs, false);
+    }
+
+    pub(super) fn draw_viewer_mode_icons(
+        &mut self,
+        right_edge: f32,
+        y: f32,
+        btn_s: f32,
+        blocking: bool,
+    ) -> f32 {
+        let gap = 4.0;
+        let fs_btn = Rect::new(right_edge - btn_s, y, btn_s, btn_s);
+        let loupe_btn = Rect::new(fs_btn.x - gap - btn_s, y, btn_s, btn_s);
+        let list_btn = Rect::new(loupe_btn.x - gap - btn_s, y, btn_s, btn_s);
+        let grid_btn = Rect::new(list_btn.x - gap - btn_s, y, btn_s, btn_s);
+        let m = vec2(mouse_position().0, mouse_position().1);
+
+        let items = [
+            (grid_btn, 0u8, "Grid view"),
+            (list_btn, 1u8, "List view"),
+            (loupe_btn, 2u8, "Loupe view (open selected photo)"),
+            (fs_btn, 3u8, "Full screen photo view"),
+        ];
+        for (rect, id, tip) in items {
+            let active = match id {
+                0 => !self.viewer_photo_open && self.browser_view_mode == BrowserViewMode::Grid,
+                1 => !self.viewer_photo_open && self.browser_view_mode == BrowserViewMode::List,
+                2 => self.viewer_photo_open && !self.viewer_fullscreen,
+                _ => self.viewer_photo_open && self.viewer_fullscreen,
+            };
+            let hov = !self.ui_blocked && !blocking && rect.contains(m);
+            if active {
+                draw_rounded_rect(
+                    rect,
+                    6.0,
+                    Color::new(
+                        self.palette.accent.r,
+                        self.palette.accent.g,
+                        self.palette.accent.b,
+                        0.32,
+                    ),
+                );
+                draw_rounded_rect_lines(rect, 6.0, 1.2, self.palette.accent_bright);
+            } else if hov {
+                draw_rounded_rect(rect, 6.0, self.palette.btn_hover);
+            }
+            let ic = if active {
+                self.palette.accent_bright
+            } else {
+                self.palette.text_muted
+            };
+            match id {
+                0 => {
+                    // 2x2 grid icon
+                    let gx = rect.x + 7.0;
+                    let gy = rect.y + 7.0;
+                    for r in 0..2 {
+                        for c in 0..2 {
+                            draw_rectangle_lines(
+                                gx + c as f32 * 7.0,
+                                gy + r as f32 * 7.0,
+                                5.0,
+                                5.0,
+                                1.2,
+                                ic,
+                            );
+                        }
+                    }
+                }
+                1 => {
+                    // 3 horizontal list lines
+                    for r in 0..3 {
+                        let ly = rect.y + 8.5 + r as f32 * 4.5;
+                        draw_line(rect.x + 7.0, ly, rect.x + rect.w - 7.0, ly, 1.4, ic);
+                    }
+                }
+                2 => {
+                    // Loupe / Single frame icon
+                    draw_rectangle_lines(rect.x + 6.5, rect.y + 6.5, 13.0, 13.0, 1.3, ic);
+                    draw_rectangle(rect.x + 9.5, rect.y + 9.5, 7.0, 7.0, Color::new(ic.r, ic.g, ic.b, 0.35));
+                }
+                _ => {
+                    // Fullscreen expand corners
+                    let x0 = rect.x + 6.5;
+                    let y0 = rect.y + 6.5;
+                    let x1 = rect.x + rect.w - 6.5;
+                    let y1 = rect.y + rect.h - 6.5;
+                    let d = 4.2;
+                    draw_line(x0, y0, x0 + d, y0, 1.4, ic);
+                    draw_line(x0, y0, x0, y0 + d, 1.4, ic);
+                    draw_line(x1, y0, x1 - d, y0, 1.4, ic);
+                    draw_line(x1, y0, x1, y0 + d, 1.4, ic);
+                    draw_line(x0, y1, x0 + d, y1, 1.4, ic);
+                    draw_line(x0, y1, x0, y1 - d, 1.4, ic);
+                    draw_line(x1, y1, x1 - d, y1, 1.4, ic);
+                    draw_line(x1, y1, x1, y1 - d, 1.4, ic);
+                }
+            }
+            if hov && is_mouse_button_pressed(MouseButton::Left) {
+                match id {
+                    0 => {
+                        self.browser_view_mode = BrowserViewMode::Grid;
+                        if self.viewer_photo_open {
+                            self.request_photo_action(PendingPhotoAction::Close);
+                        }
+                    }
+                    1 => {
+                        self.browser_view_mode = BrowserViewMode::List;
+                        if self.viewer_photo_open {
+                            self.request_photo_action(PendingPhotoAction::Close);
+                        }
+                    }
+                    2 => self.open_loupe_view(),
+                    _ => self.enter_viewer_fullscreen(),
+                }
+            }
+            if !blocking {
+                self.draw_icon_tooltip(rect, tip);
+            }
+        }
+        grid_btn.x
     }
 
     pub(super) fn draw_bottom_bar(&mut self) {
         let sw = screen_width();
-        let by = screen_height() - 46.0;
+        let by = screen_height() - 46.0 + self.viewer_fs_bottom_y_offset;
         let bar = Rect::new(10.0, by, sw - 20.0, 38.0);
         let r = 19.0;
         draw_glass_panel(bar, r, &self.palette, false);
@@ -1893,10 +2163,11 @@ impl PhotosApp {
         let info = self.fit_text_to_width(&info, info_max, 13);
         self.text(&info, 84.0, by + 24.0, 13.0, self.palette.text_muted);
 
-        // Hide navigation buttons in Edit mode
+        // Hide navigation buttons in Edit mode (and in Viewer fullscreen where edge-hover buttons handle it)
         let show_nav = self.mode != EditorMode::Single;
+        let show_side_nav = show_nav && !(self.mode == EditorMode::Viewer && self.viewer_fullscreen);
 
-        if !self.folder_images.is_empty() && sw >= 660.0 && show_nav {
+        if !self.folder_images.is_empty() && sw >= 660.0 && show_side_nav {
             // Windows Photos style: circular navigation buttons
             let btn_size = 56.0; // Diameter
             let btn_radius = btn_size * 0.5;
@@ -2093,7 +2364,7 @@ impl PhotosApp {
 
         if !self.folder_images.is_empty() && sw >= 800.0 && show_nav {
             let slideshow_rect = Rect::new(
-                if sw < 1000.0 { 510.0 } else { sw - 394.0 },
+                if sw < 1000.0 { 466.0 } else { sw - 454.0 },
                 by + 7.0,
                 68.0,
                 24.0,
@@ -2127,20 +2398,85 @@ impl PhotosApp {
         let active_right = in_split && self.split_active_pane == 1;
 
         let compact_controls = sw >= 800.0 && sw < 1000.0;
-        let fit_rect = Rect::new(
-            if compact_controls { 582.0 } else { sw - 320.0 },
-            by + 7.0,
-            48.0,
-            24.0,
-        );
-        if self.button(fit_rect, "Fit", false, false) {
-            if in_split {
-                self.fit_split_pane(self.split_active_pane);
+        let m_fit = vec2(mouse_position().0, mouse_position().1);
+        let (btn_w, btn_gap, group_x) = if compact_controls {
+            (22.0, 2.0, 538.0)
+        } else {
+            (24.0, 3.0, sw - 376.0)
+        };
+        let fit_modes = [
+            (FitMode::ActualSize, "Actual size (1:1)"),
+            (FitMode::FitMargin, "Fit to window (with margin)"),
+            (FitMode::FitScreen, "Fit to window (no margin)"),
+            (FitMode::FillScreen, "Fill window (cover)"),
+        ];
+        for (idx, (mode, tip)) in fit_modes.iter().enumerate() {
+            let r = Rect::new(
+                group_x + idx as f32 * (btn_w + btn_gap),
+                by + 7.0,
+                btn_w,
+                24.0,
+            );
+            let hov = !self.ui_blocked && r.contains(m_fit);
+            if hov {
+                draw_rounded_rect(r, 5.0, self.palette.btn_hover);
+            }
+            draw_rounded_rect_lines(
+                r,
+                5.0,
+                1.0,
+                if hov {
+                    self.palette.accent_bright
+                } else {
+                    self.palette.border
+                },
+            );
+            let ic = if hov {
+                self.palette.text_primary
             } else {
-                self.fit_to_screen();
+                self.palette.text_muted
+            };
+            let cx = r.x + r.w * 0.5;
+            let cy = r.y + r.h * 0.5;
+            match mode {
+                FitMode::ActualSize => {
+                    let tw = measure_text("1:1", self.ui_font.as_ref(), 9, 1.0).width;
+                    self.text("1:1", cx - tw * 0.5, cy + 3.5, 9.5, ic);
+                }
+                FitMode::FitMargin => {
+                    draw_rectangle_lines(cx - 6.5, cy - 5.5, 13.0, 11.0, 1.1, ic);
+                    draw_rectangle_lines(cx - 3.8, cy - 3.2, 7.6, 6.4, 1.1, ic);
+                }
+                FitMode::FitScreen => {
+                    draw_rectangle_lines(cx - 6.0, cy - 5.5, 12.0, 11.0, 1.2, ic);
+                    draw_line(cx - 6.0, cy - 5.5, cx - 2.5, cy - 2.2, 1.0, ic);
+                    draw_line(cx + 6.0, cy - 5.5, cx + 2.5, cy - 2.2, 1.0, ic);
+                    draw_line(cx - 6.0, cy + 5.5, cx - 2.5, cy + 2.2, 1.0, ic);
+                    draw_line(cx + 6.0, cy + 5.5, cx + 2.5, cy + 2.2, 1.0, ic);
+                }
+                FitMode::FillScreen => {
+                    draw_rectangle_lines(cx - 6.5, cy - 5.5, 13.0, 11.0, 1.1, ic);
+                    draw_rectangle(cx - 4.0, cy - 3.0, 8.0, 6.0, ic);
+                }
+            }
+            if hov && is_mouse_button_pressed(MouseButton::Left) {
+                self.apply_fit_mode(*mode);
+            }
+            match *mode {
+                FitMode::ActualSize => {
+                    self.draw_shortcut_tooltip(r, tip, ShortcutAction::ZoomActual);
+                }
+                FitMode::FitMargin => {
+                    self.draw_shortcut_tooltip(r, tip, ShortcutAction::FitToScreen);
+                }
+                FitMode::FitScreen => {
+                    self.draw_shortcut_tooltip(r, tip, ShortcutAction::FitNoMargin);
+                }
+                FitMode::FillScreen => {
+                    self.draw_shortcut_tooltip(r, tip, ShortcutAction::FillScreen);
+                }
             }
         }
-        self.draw_shortcut_tooltip(fit_rect, "Fit to screen", ShortcutAction::FitToScreen);
         let mut z = if active_right {
             self.split_right_zoom
         } else {

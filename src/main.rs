@@ -67,8 +67,8 @@ use ui::{
     draw_print_icon, draw_rotate_icon, draw_rounded_rect, draw_rounded_rect_lines,
     draw_save_as_icon, draw_save_icon, draw_share_icon, draw_trash_icon, draw_undo_redo_icon,
     hsl_to_rgba, is_bright_color, parse_hex_rgb, rgba_to_hsl, AppSettings, ExportFormat,
-    GlassMaterial, GlassPalette, GlassTheme, KeyBinding, ShortcutAction, ThemeMode, UpscaleFilter,
-    UpscaleMode,
+    GlassMaterial, GlassPalette, GlassTheme, KeyBinding, ShortcutAction, ThemeMode,
+    TransitionEffect, UpscaleFilter, UpscaleMode,
 };
 
 const LOGO_BYTES: &[u8] = include_bytes!("../assets/logo.png");
@@ -1735,6 +1735,14 @@ enum BrowserViewMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum FitMode {
+    ActualSize,
+    FitMargin,
+    FitScreen,
+    FillScreen,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum BrowserFilter {
     All,
     Photos,
@@ -2741,12 +2749,25 @@ struct PhotosApp {
     photo_load_target: Option<EditorMode>,
     edit_has_image: bool,
     viewer_photo_open: bool,
+    viewer_fullscreen: bool,
+    viewer_fs_opened_os: bool,
+    viewer_fs_bottom_pinned: bool,
+    viewer_fs_mouse_moved_since_pin: bool,
+    viewer_fs_last_mouse: Vec2,
+    viewer_fs_last_move_time: f64,
+    viewer_fs_info_open: bool,
+    viewer_fs_info_anim: f32,
+    viewer_fs_bottom_anim: f32,
+    viewer_fs_bottom_y_offset: f32,
+    viewer_fs_press_pos: Option<Vec2>,
     browser_view_mode: BrowserViewMode,
     browser_filter: BrowserFilter,
     browser_filter_open: bool,
     browser_history: Vec<PathBuf>,
     browser_history_idx: Option<usize>,
     browser_selected_path: Option<PathBuf>,
+    browser_selected_paths: HashSet<PathBuf>,
+    browser_selection_anchor: Option<PathBuf>,
     browser_last_click: Option<(PathBuf, f64)>,
     browser_dims_cache: HashMap<PathBuf, (u32, u32)>,
     browser_split_view: bool,
@@ -2764,6 +2785,15 @@ struct PhotosApp {
     browser_grid_drag_offset: f32,
     browser_list_scroll: usize,
     browser_size_dragging: bool,
+    photo_transition_tex: Option<Texture2D>,
+    photo_transition_start: f64,
+    photo_transition_dir: f32,
+    thumb_fill: bool,
+    thumb_show_filename: bool,
+    thumb_show_number: bool,
+    thumb_show_border: bool,
+    thumb_tilt: bool,
+    thumb_spacing: bool,
     folder_images: Vec<PathBuf>,
     original_img: Option<RgbaImage>,
     base_img: RgbaImage,
@@ -3415,12 +3445,25 @@ impl PhotosApp {
             photo_load_target: None,
             edit_has_image: false,
             viewer_photo_open: false,
+            viewer_fullscreen: false,
+            viewer_fs_opened_os: false,
+            viewer_fs_bottom_pinned: false,
+            viewer_fs_mouse_moved_since_pin: false,
+            viewer_fs_last_mouse: Vec2::ZERO,
+            viewer_fs_last_move_time: 0.0,
+            viewer_fs_info_open: false,
+            viewer_fs_info_anim: 0.0,
+            viewer_fs_bottom_anim: 0.0,
+            viewer_fs_bottom_y_offset: 0.0,
+            viewer_fs_press_pos: None,
             browser_view_mode: BrowserViewMode::Grid,
             browser_filter: BrowserFilter::All,
             browser_filter_open: false,
             browser_history: Vec::new(),
             browser_history_idx: None,
             browser_selected_path: None,
+            browser_selected_paths: HashSet::new(),
+            browser_selection_anchor: None,
             browser_last_click: None,
             browser_dims_cache: HashMap::new(),
             browser_split_view: false,
@@ -3438,6 +3481,15 @@ impl PhotosApp {
             browser_grid_drag_offset: 0.0,
             browser_list_scroll: 0,
             browser_size_dragging: false,
+            photo_transition_tex: None,
+            photo_transition_start: 0.0,
+            photo_transition_dir: 1.0,
+            thumb_fill: false,
+            thumb_show_filename: true,
+            thumb_show_number: true,
+            thumb_show_border: false,
+            thumb_tilt: false,
+            thumb_spacing: true,
             folder_images: Vec::new(),
             original_img: None,
             base_img: img,
@@ -4092,6 +4144,18 @@ impl PhotosApp {
                 let len = self.folder_images.len() as isize;
                 let next_pos = ((pos as isize + delta).rem_euclid(len)) as usize;
                 let next_path = self.folder_images[next_pos].clone();
+                if self.mode == EditorMode::Viewer
+                    && self.viewer_photo_open
+                    && !self.browser_split_view
+                    && self.settings.slideshow_transition_effect != TransitionEffect::None
+                    && self.display_tex.width() > 1.0
+                {
+                    self.photo_transition_tex = Some(self.display_tex.clone());
+                    self.photo_transition_start = get_time();
+                    self.photo_transition_dir = if delta >= 0 { 1.0 } else { -1.0 };
+                } else {
+                    self.photo_transition_tex = None;
+                }
                 self.begin_load_photo(next_path);
             }
         }
@@ -4349,6 +4413,53 @@ impl PhotosApp {
     }
 
     fn delete_current_photo(&mut self) {
+        // In Browser mode, delete all multi-selected photos
+        if self.mode == EditorMode::Viewer && !self.viewer_photo_open {
+            if self.browser_selected_paths.is_empty() {
+                self.set_toast("Select one or more photos to delete");
+                return;
+            }
+            let targets: Vec<PathBuf> = self.browser_selected_paths.iter().cloned().collect();
+            let total = targets.len();
+            let mut deleted = 0usize;
+            for cur in &targets {
+                if move_to_recycle_bin(cur).is_ok() {
+                    deleted += 1;
+                    self.folder_images.retain(|p| p != cur);
+                    self.viewer_selected.retain(|p| p != cur);
+                    self.filmstrip_thumbs.remove(cur);
+                    self.batch_files.retain(|p| p != cur);
+                    self.combine_files.retain(|p| p != cur);
+                    self.collage_files.retain(|p| p != cur);
+                    self.library_favorites.retain(|p| p != cur);
+                    self.browser_dims_cache.remove(cur);
+                    self.browser_selected_paths.remove(cur);
+                    Arc::make_mut(&mut self.batch_bg_cache).remove(cur);
+                }
+            }
+            if deleted > 0 {
+                let _ = save_library_favorites(&self.library_favorites);
+                self.browser_selected_path = None;
+                self.browser_selection_anchor = None;
+                self.browser_last_click = None;
+                if deleted == total {
+                    self.set_toast(&if deleted == 1 {
+                        "Moved 1 photo to Recycle Bin".to_string()
+                    } else {
+                        format!("Moved {} photos to Recycle Bin", deleted)
+                    });
+                } else {
+                    self.set_toast(&format!(
+                        "Moved {}/{} photos to Recycle Bin",
+                        deleted, total
+                    ));
+                }
+            } else {
+                self.set_toast("Failed to move to Recycle Bin");
+            }
+            return;
+        }
+
         let Some(ref cur) = self.current_path.clone() else {
             return;
         };
@@ -4358,6 +4469,8 @@ impl PhotosApp {
         }
         // Remove from all in-memory lists and favorites
         self.viewer_selected.retain(|p| p != cur);
+        self.browser_selected_paths.remove(cur);
+        self.browser_dims_cache.remove(cur);
         self.filmstrip_thumbs.remove(cur);
         self.batch_files.retain(|p| p != cur);
         self.combine_files.retain(|p| p != cur);
@@ -4538,7 +4651,9 @@ impl PhotosApp {
 
     fn close_viewer_photo(&mut self) {
         self.viewer_photo_open = false;
+        self.exit_viewer_fullscreen();
         self.browser_split_view = false;
+        self.photo_transition_tex = None;
         self.split_active_pane = 0;
         self.split_right_zoom = 1.0;
         self.split_right_pan = Vec2::ZERO;
@@ -4569,6 +4684,8 @@ impl PhotosApp {
             return;
         }
         self.browser_selected_path = None;
+        self.browser_selected_paths.clear();
+        self.browser_selection_anchor = None;
         self.browser_grid_scroll = 0;
         self.browser_list_scroll = 0;
         self.browser_filter_open = false;
@@ -5557,14 +5674,123 @@ impl PhotosApp {
         self.commit_base_change(new_img);
     }
 
+    fn enter_viewer_fullscreen(&mut self) {
+        if !self.viewer_photo_open {
+            let target = self
+                .browser_selected_path
+                .clone()
+                .or_else(|| self.folder_images.first().cloned());
+            if let Some(p) = target {
+                self.start_load_photo(p);
+            } else {
+                self.set_toast("Select a photo first");
+                return;
+            }
+        }
+        self.viewer_fullscreen = true;
+        if !self.fullscreen {
+            self.viewer_fs_opened_os = true;
+            self.toggle_fullscreen();
+        } else {
+            self.viewer_fs_opened_os = false;
+        }
+        self.fit_to_screen();
+    }
+
+    fn exit_viewer_fullscreen(&mut self) {
+        if !self.viewer_fullscreen {
+            return;
+        }
+        self.viewer_fullscreen = false;
+        self.viewer_fs_bottom_pinned = false;
+        self.viewer_fs_mouse_moved_since_pin = false;
+        self.viewer_fs_info_open = false;
+        self.viewer_fs_info_anim = 0.0;
+        self.viewer_fs_bottom_anim = 0.0;
+        self.viewer_fs_bottom_y_offset = 0.0;
+        self.viewer_fs_press_pos = None;
+        if self.viewer_fs_opened_os && self.fullscreen {
+            self.toggle_fullscreen();
+        }
+        self.viewer_fs_opened_os = false;
+        self.fit_to_screen();
+    }
+
+    fn open_loupe_view(&mut self) {
+        if self.viewer_photo_open {
+            self.exit_viewer_fullscreen();
+            return;
+        }
+        let target = self
+            .browser_selected_path
+            .clone()
+            .or_else(|| self.folder_images.first().cloned());
+        if let Some(p) = target {
+            self.start_load_photo(p);
+        } else {
+            self.set_toast("Select a photo to view");
+        }
+    }
+
     fn fit_to_screen(&mut self) {
-        let top = 62.0;
-        let bottom = 54.0;
-        let avail_w = (self.canvas_right() - self.canvas_left() - 30.0).max(200.0);
-        let avail_h = (screen_height() - top - bottom - 28.0).max(200.0);
-        let iw = self.base_img.width() as f32;
-        let ih = self.base_img.height() as f32;
-        self.zoom = (avail_w / iw).min(avail_h / ih).min(1.5);
+        self.apply_fit_mode(FitMode::FitMargin);
+    }
+
+    fn apply_fit_mode(&mut self, mode: FitMode) {
+        let cr = self.canvas_view_rect();
+        let in_split = self.mode == EditorMode::Viewer
+            && self.viewer_photo_open
+            && self.browser_split_view;
+        if in_split {
+            let pane_w = (cr.w * 0.5).max(40.0);
+            let pane_h = cr.h.max(40.0);
+            let (tw, th) = if self.split_active_pane == 0 {
+                (
+                    self.display_tex.width().max(self.base_img.width() as f32).max(1.0),
+                    self.display_tex.height().max(self.base_img.height() as f32).max(1.0),
+                )
+            } else if let Some(ref tex) = self.split_next_tex {
+                (tex.width().max(1.0), tex.height().max(1.0))
+            } else {
+                return;
+            };
+            let z = match mode {
+                FitMode::ActualSize => 1.0,
+                FitMode::FitMargin => {
+                    let aw = (pane_w - 40.0).max(20.0);
+                    let ah = (pane_h - 40.0).max(20.0);
+                    (aw / tw).min(ah / th)
+                }
+                FitMode::FitScreen => (pane_w / tw).min(pane_h / th),
+                FitMode::FillScreen => (pane_w / tw).max(pane_h / th),
+            }
+            .clamp(0.1, 8.0);
+            if self.split_active_pane == 0 {
+                self.zoom = z;
+                self.pan = Vec2::ZERO;
+            } else {
+                self.split_right_zoom = z;
+                self.split_right_pan = Vec2::ZERO;
+                self.split_right_fit_pending = false;
+            }
+            return;
+        }
+
+        let iw = self.base_img.width().max(1) as f32;
+        let ih = self.base_img.height().max(1) as f32;
+        let cw = cr.w.max(40.0);
+        let ch = cr.h.max(40.0);
+        self.zoom = match mode {
+            FitMode::ActualSize => 1.0,
+            FitMode::FitMargin => {
+                let avail_w = (cw - 36.0).max(40.0);
+                let avail_h = (ch - 36.0).max(40.0);
+                (avail_w / iw).min(avail_h / ih).min(1.5)
+            }
+            FitMode::FitScreen => (cw / iw).min(ch / ih),
+            FitMode::FillScreen => (cw / iw).max(ch / ih),
+        }
+        .clamp(0.1, 8.0);
         self.pan = Vec2::ZERO;
     }
 
@@ -9297,10 +9523,42 @@ impl PhotosApp {
                 let anchor = if canvas_rect.contains(m) { m } else { vec2(canvas_rect.x + canvas_rect.w * 0.5, canvas_rect.y + canvas_rect.h * 0.5) };
                 self.apply_zoom(1.0 / 1.2, anchor, canvas_rect);
             } else if self.shortcut_pressed(ShortcutAction::ZoomActual) {
-                self.zoom = 1.0;
-                self.pan = Vec2::ZERO;
+                self.apply_fit_mode(FitMode::ActualSize);
             } else if self.shortcut_pressed(ShortcutAction::FitToScreen) {
-                self.fit_to_screen();
+                self.apply_fit_mode(FitMode::FitMargin);
+            } else if self.shortcut_pressed(ShortcutAction::FitNoMargin) {
+                self.apply_fit_mode(FitMode::FitScreen);
+            } else if self.shortcut_pressed(ShortcutAction::FillScreen) {
+                self.apply_fit_mode(FitMode::FillScreen);
+            } else if self.shortcut_pressed(ShortcutAction::ToggleSplitView)
+                && self.mode == EditorMode::Viewer
+                && self.viewer_photo_open
+            {
+                if self.browser_split_view {
+                    let right_target = if self.split_active_pane == 1 {
+                        self.split_next_path.clone()
+                    } else {
+                        None
+                    };
+                    self.browser_split_view = false;
+                    self.split_active_pane = 0;
+                    if let Some(p) = right_target {
+                        self.start_load_photo(p);
+                    } else {
+                        self.fit_to_screen();
+                    }
+                } else {
+                    self.browser_split_view = true;
+                    self.split_active_pane = 0;
+                    self.fit_split_pane(0);
+                    self.split_right_fit_pending = true;
+                }
+            } else if self.shortcut_pressed(ShortcutAction::ClosePhoto)
+                && !self.slideshow_active
+                && ((self.mode == EditorMode::Viewer && self.viewer_photo_open)
+                    || (self.mode == EditorMode::Single && self.edit_has_image))
+            {
+                self.request_photo_action(PendingPhotoAction::Close);
             } else if self.shortcut_pressed(ShortcutAction::ToggleSlideshow) {
                 self.toggle_slideshow();
             } else if self.shortcut_pressed(ShortcutAction::ToggleFilmstrip) {
@@ -9439,20 +9697,76 @@ impl PhotosApp {
             && cmp_rect.contains(m)
             && is_mouse_button_down(MouseButton::Left);
 
+        let in_viewer_fs = self.mode == EditorMode::Viewer
+            && self.viewer_photo_open
+            && self.viewer_fullscreen
+            && !self.slideshow_active;
+        let now_fs = get_time();
+        let hover_fs_bottom = in_viewer_fs && m.y >= screen_height() - 128.0;
+        if in_viewer_fs {
+            let moved = (m - self.viewer_fs_last_mouse).length() > 2.0;
+            if self.viewer_fs_bottom_pinned {
+                if moved {
+                    self.viewer_fs_mouse_moved_since_pin = true;
+                    self.viewer_fs_last_move_time = now_fs;
+                } else if self.viewer_fs_mouse_moved_since_pin
+                    && !hover_fs_bottom
+                    && now_fs - self.viewer_fs_last_move_time >= 1.5
+                {
+                    self.viewer_fs_bottom_pinned = false;
+                    self.viewer_fs_mouse_moved_since_pin = false;
+                }
+            }
+            if moved {
+                self.viewer_fs_last_mouse = m;
+            }
+        }
+        let reveal_fs_bottom = in_viewer_fs && (hover_fs_bottom || self.viewer_fs_bottom_pinned);
+
+        // Animate fullscreen bottom bar + filmstrip sliding up/down smoothly
+        let fs_bottom_target = if reveal_fs_bottom { 1.0 } else { 0.0 };
+        let fs_bottom_speed = (get_frame_time() * 11.0).clamp(0.0, 1.0);
+        self.viewer_fs_bottom_anim +=
+            (fs_bottom_target - self.viewer_fs_bottom_anim) * fs_bottom_speed;
+        if (fs_bottom_target - self.viewer_fs_bottom_anim).abs() < 0.004 {
+            self.viewer_fs_bottom_anim = fs_bottom_target;
+        }
+        let fs_bottom_eased = 1.0 - (1.0 - self.viewer_fs_bottom_anim.clamp(0.0, 1.0)).powi(3);
+        self.viewer_fs_bottom_y_offset = if in_viewer_fs {
+            (1.0 - fs_bottom_eased) * 136.0
+        } else {
+            0.0
+        };
+        let draw_fs_bottom = in_viewer_fs && (reveal_fs_bottom || self.viewer_fs_bottom_anim > 0.005);
+
+        // Animate fullscreen info side panel sliding down from top and retracting back up
+        let fs_info_target = if in_viewer_fs && self.viewer_fs_info_open {
+            1.0
+        } else {
+            0.0
+        };
+        let fs_info_speed = (get_frame_time() * 9.0).clamp(0.0, 1.0);
+        self.viewer_fs_info_anim += (fs_info_target - self.viewer_fs_info_anim) * fs_info_speed;
+        if (fs_info_target - self.viewer_fs_info_anim).abs() < 0.004 {
+            self.viewer_fs_info_anim = fs_info_target;
+        }
+
         let in_viewer_browser = self.mode == EditorMode::Viewer && !self.viewer_photo_open;
         if in_viewer_browser {
             self.draw_viewer_browser();
         } else {
             self.draw_canvas(compare_orig);
         }
-        if self.show_filmstrip
-            && !in_viewer_browser
-            && (self.mode != EditorMode::Single || self.edit_has_image)
+        if (self.show_filmstrip && !in_viewer_browser && !in_viewer_fs)
+            || draw_fs_bottom
         {
-            self.draw_filmstrip();
+            if self.mode != EditorMode::Single || self.edit_has_image {
+                self.draw_filmstrip();
+            }
         }
         if self.show_info
             && !in_viewer_browser
+            && !in_viewer_fs
             && (self.mode != EditorMode::Single || self.edit_has_image)
         {
             self.draw_info_overlay();
@@ -9464,7 +9778,9 @@ impl PhotosApp {
             || self.show_quit_confirm
             || self.show_ai_setup
             || self.pending_photo_action.is_some();
-        self.draw_topbar(compare_orig);
+        if !in_viewer_fs {
+            self.draw_topbar(compare_orig);
+        }
         if self.mode == EditorMode::Single {
             if self.edit_has_image {
                 if self.selected_clipboard_overlay.is_some() {
@@ -9476,12 +9792,155 @@ impl PhotosApp {
                 self.draw_empty_editor_sidebar();
             }
         }
-        if (self.mode == EditorMode::Viewer && self.viewer_photo_open)
+        if (!in_viewer_fs && self.mode == EditorMode::Viewer && self.viewer_photo_open)
+            || draw_fs_bottom
             || (self.mode == EditorMode::Single && self.edit_has_image)
         {
             self.draw_bottom_bar();
         }
-        self.draw_document_controls();
+        if in_viewer_fs {
+            let sw = screen_width();
+            let sh = screen_height();
+            let mut fs_consumed_click = false;
+
+            // Edge-hover Left / Right circular prev/next navigation buttons
+            if !self.folder_images.is_empty() && !self.ui_blocked {
+                let btn_r = 24.0;
+                let cy = sh * 0.5;
+                let left_cx = 34.0;
+                let right_cx = sw - 34.0;
+                let edge_zone = 110.0;
+
+                let left_near = m.x <= edge_zone;
+                let right_near = m.x >= sw - edge_zone;
+                let left_t = self.anim_float(
+                    Self::anim_key("fs_left_nav", &[]),
+                    if left_near { 1.0 } else { 0.0 },
+                    14.0,
+                );
+                let right_t = self.anim_float(
+                    Self::anim_key("fs_right_nav", &[]),
+                    if right_near { 1.0 } else { 0.0 },
+                    14.0,
+                );
+
+                if left_t > 0.02 {
+                    let prev_hov = left_t > 0.25
+                        && ((m.x - left_cx).powi(2) + (m.y - cy).powi(2)).sqrt() <= btn_r + 4.0;
+                    let draw_cx = left_cx - (1.0 - left_t) * 28.0;
+                    let bg_a = ((if prev_hov { 230.0 } else { 155.0 }) * left_t) as u8;
+                    draw_circle(draw_cx, cy, btn_r, Color::from_rgba(20, 22, 28, bg_a));
+                    draw_circle_lines(
+                        draw_cx,
+                        cy,
+                        btn_r,
+                        1.2,
+                        if prev_hov {
+                            Color::new(
+                                self.palette.accent_bright.r,
+                                self.palette.accent_bright.g,
+                                self.palette.accent_bright.b,
+                                left_t,
+                            )
+                        } else {
+                            Color::from_rgba(200, 204, 212, (140.0 * left_t) as u8)
+                        },
+                    );
+                    draw_chevron_icon(draw_cx, cy, 14.0, true, Color::new(1.0, 1.0, 1.0, left_t));
+                    if prev_hov && is_mouse_button_pressed(MouseButton::Left) {
+                        fs_consumed_click = true;
+                        self.step_folder_photo(-1);
+                    }
+                }
+
+                if right_t > 0.02 {
+                    let next_hov = right_t > 0.25
+                        && ((m.x - right_cx).powi(2) + (m.y - cy).powi(2)).sqrt() <= btn_r + 4.0;
+                    let draw_cx = right_cx + (1.0 - right_t) * 28.0;
+                    let bg_a = ((if next_hov { 230.0 } else { 155.0 }) * right_t) as u8;
+                    draw_circle(draw_cx, cy, btn_r, Color::from_rgba(20, 22, 28, bg_a));
+                    draw_circle_lines(
+                        draw_cx,
+                        cy,
+                        btn_r,
+                        1.2,
+                        if next_hov {
+                            Color::new(
+                                self.palette.accent_bright.r,
+                                self.palette.accent_bright.g,
+                                self.palette.accent_bright.b,
+                                right_t,
+                            )
+                        } else {
+                            Color::from_rgba(200, 204, 212, (140.0 * right_t) as u8)
+                        },
+                    );
+                    draw_chevron_icon(draw_cx, cy, 14.0, false, Color::new(1.0, 1.0, 1.0, right_t));
+                    if next_hov && is_mouse_button_pressed(MouseButton::Left) {
+                        fs_consumed_click = true;
+                        self.step_folder_photo(1);
+                    }
+                }
+            }
+
+            // Right-side slide-down Info Panel (only closes when pressing its X button)
+            if self.viewer_fs_info_open || self.viewer_fs_info_anim > 0.005 {
+                if self.draw_fullscreen_info_panel(self.viewer_fs_info_anim, m) {
+                    fs_consumed_click = true;
+                }
+            }
+
+            // Subtle top-right close (X) button to exit fullscreen photo view
+            let close_cx = sw - 28.0;
+            let close_cy = 24.0;
+            let r = 14.0;
+            let hov = !self.ui_blocked
+                && ((m.x - close_cx).powi(2) + (m.y - close_cy).powi(2)).sqrt() <= r + 4.0;
+            draw_circle(
+                close_cx,
+                close_cy,
+                r,
+                Color::from_rgba(20, 22, 28, if hov { 240 } else { 175 }),
+            );
+            draw_circle_lines(close_cx, close_cy, r, 1.2, Color::from_rgba(220, 224, 232, 200));
+            draw_line(close_cx - 4.5, close_cy - 4.5, close_cx + 4.5, close_cy + 4.5, 1.6, WHITE);
+            draw_line(close_cx + 4.5, close_cy - 4.5, close_cx - 4.5, close_cy + 4.5, 1.6, WHITE);
+            if hov && is_mouse_button_pressed(MouseButton::Left) {
+                fs_consumed_click = true;
+                self.exit_viewer_fullscreen();
+            } else if is_key_pressed(KeyCode::Escape) {
+                self.exit_viewer_fullscreen();
+            }
+
+            // Short click anywhere (including on the image, distinguishing click from drag/pan)
+            // reveals the bottom bar (pinned until first mouse move + stop) and slides the info panel in.
+            let in_bottom_zone = draw_fs_bottom && m.y >= sh - 128.0 + self.viewer_fs_bottom_y_offset;
+            if !self.ui_blocked
+                && !fs_consumed_click
+                && !in_bottom_zone
+                && is_mouse_button_pressed(MouseButton::Left)
+            {
+                self.viewer_fs_press_pos = Some(m);
+            }
+            if is_mouse_button_released(MouseButton::Left) {
+                if let Some(press_pos) = self.viewer_fs_press_pos.take() {
+                    if !self.ui_blocked
+                        && !fs_consumed_click
+                        && !in_bottom_zone
+                        && (m - press_pos).length() <= 6.0
+                    {
+                        self.viewer_fs_bottom_pinned = true;
+                        self.viewer_fs_mouse_moved_since_pin = false;
+                        self.viewer_fs_last_mouse = m;
+                        self.viewer_fs_last_move_time = now_fs;
+                        self.viewer_fs_info_open = true;
+                    }
+                }
+            }
+        } else {
+            self.viewer_fs_press_pos = None;
+            self.draw_document_controls();
+        }
         if !(self.mode == EditorMode::Viewer && self.viewer_photo_open) {
             self.draw_library_panel();
             self.draw_library_options_popup();

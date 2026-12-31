@@ -95,14 +95,24 @@ impl PhotosApp {
         }
         if !self.ui_blocked {
             let wheel = self.scroll_delta();
-            if wheel.abs() > f32::EPSILON {
-                let factor = if wheel > 0.0 { 1.15 } else { 1.0 / 1.15 };
-                if left_pane.contains(m) {
-                    self.split_active_pane = 0;
-                    self.zoom = (self.zoom * factor).clamp(0.1, 8.0);
-                } else if right_pane.contains(m) {
-                    self.split_active_pane = 1;
-                    self.split_right_zoom = (self.split_right_zoom * factor).clamp(0.1, 8.0);
+            if wheel.abs() > f32::EPSILON && canvas_rect.contains(m) {
+                let ctrl_down =
+                    is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+                if ctrl_down {
+                    let factor = if wheel > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                    if left_pane.contains(m) {
+                        self.split_active_pane = 0;
+                        self.zoom = (self.zoom * factor).clamp(0.1, 8.0);
+                    } else if right_pane.contains(m) {
+                        self.split_active_pane = 1;
+                        self.split_right_zoom = (self.split_right_zoom * factor).clamp(0.1, 8.0);
+                    }
+                } else if !self.folder_images.is_empty() {
+                    if wheel > 0.0 {
+                        self.step_folder_photo(-1);
+                    } else {
+                        self.step_folder_photo(1);
+                    }
                 }
             }
         }
@@ -218,7 +228,9 @@ impl PhotosApp {
 
     pub(super) fn draw_canvas(&mut self, compare_orig: bool) {
         let editing = self.mode == EditorMode::Single;
-        let (top, bottom, left, right) = if self.slideshow_active {
+        let (top, bottom, left, right) = if self.slideshow_active
+            || (!editing && self.viewer_photo_open && self.viewer_fullscreen)
+        {
             (0.0, 0.0, 0.0, screen_width())
         } else {
             (
@@ -373,6 +385,70 @@ impl PhotosApp {
         } else {
             None
         };
+        let mut trans_progress: Option<(Texture2D, f32, f32)> = None;
+        if !editing
+            && !compare_orig
+            && self.viewer_photo_open
+            && !self.browser_split_view
+            && self.settings.slideshow_transition_effect != TransitionEffect::None
+        {
+            if let Some(prev_tex) = self.photo_transition_tex.clone() {
+                let dur = self.settings.slideshow_transition_seconds.clamp(0.05, 1.5) as f64;
+                let t = ((get_time() - self.photo_transition_start) / dur).clamp(0.0, 1.0) as f32;
+                if t >= 1.0 {
+                    self.photo_transition_tex = None;
+                } else {
+                    let eased = 1.0 - (1.0 - t).powi(3);
+                    trans_progress = Some((prev_tex, eased, self.photo_transition_dir));
+                }
+            }
+        } else if self.photo_transition_tex.is_some() {
+            self.photo_transition_tex = None;
+        }
+
+        let (cur_tint, draw_dx, draw_dy) = match (&trans_progress, self.settings.slideshow_transition_effect) {
+            (Some((prev_tex, eased, dir)), TransitionEffect::Dissolve) => {
+                // Draw previous photo fitted in current canvas fading out
+                let pw = prev_tex.width().max(1.0);
+                let ph = prev_tex.height().max(1.0);
+                let ps = ((cw - 36.0).max(20.0) / pw).min((ch - 36.0).max(20.0) / ph).min(1.5);
+                let pdw = pw * ps;
+                let pdh = ph * ps;
+                draw_texture_ex(
+                    prev_tex,
+                    left + (cw - pdw) * 0.5,
+                    top + (ch - pdh) * 0.5,
+                    Color::new(1.0, 1.0, 1.0, 1.0 - *eased),
+                    DrawTextureParams {
+                        dest_size: Some(vec2(pdw, pdh)),
+                        ..Default::default()
+                    },
+                );
+                (Color::new(1.0, 1.0, 1.0, *eased), dx, dy)
+            }
+            (Some((prev_tex, eased, dir)), TransitionEffect::Slide) => {
+                let pw = prev_tex.width().max(1.0);
+                let ph = prev_tex.height().max(1.0);
+                let ps = ((cw - 36.0).max(20.0) / pw).min((ch - 36.0).max(20.0) / ph).min(1.5);
+                let pdw = pw * ps;
+                let pdh = ph * ps;
+                let prev_off = -dir * eased * cw;
+                draw_texture_ex(
+                    prev_tex,
+                    left + (cw - pdw) * 0.5 + prev_off,
+                    top + (ch - pdh) * 0.5,
+                    WHITE,
+                    DrawTextureParams {
+                        dest_size: Some(vec2(pdw, pdh)),
+                        ..Default::default()
+                    },
+                );
+                let cur_off = dir * (1.0 - eased) * cw;
+                (WHITE, dx + cur_off, dy)
+            }
+            _ => (WHITE, dx, dy),
+        };
+
         if let Some(mat) = active_gpu_mat {
             let tw = tex.width().max(1.0);
             let th = tex.height().max(1.0);
@@ -396,9 +472,9 @@ impl PhotosApp {
             gl_use_material(mat);
             draw_texture_ex(
                 tex,
-                dx,
-                dy,
-                WHITE,
+                draw_dx,
+                draw_dy,
+                cur_tint,
                 DrawTextureParams {
                     dest_size: Some(vec2(dw, dh)),
                     ..Default::default()
@@ -408,9 +484,9 @@ impl PhotosApp {
         } else {
             draw_texture_ex(
                 tex,
-                dx,
-                dy,
-                WHITE,
+                draw_dx,
+                draw_dy,
+                cur_tint,
                 DrawTextureParams {
                     dest_size: Some(vec2(dw, dh)),
                     ..Default::default()
@@ -584,7 +660,17 @@ impl PhotosApp {
         {
             let wheel = self.scroll_delta();
             if !over_ocr && wheel.abs() > 0.0 {
-                if !(self.zoom >= 8.0 && wheel > 0.0) {
+                let ctrl_down =
+                    is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+                if !editing && !ctrl_down {
+                    if !self.folder_images.is_empty() {
+                        if wheel > 0.0 {
+                            self.step_folder_photo(-1);
+                        } else {
+                            self.step_folder_photo(1);
+                        }
+                    }
+                } else if !(self.zoom >= 8.0 && wheel > 0.0) {
                     let factor = if wheel > 0.0 { 1.12 } else { 0.89 };
                     self.apply_zoom(factor, m, canvas_rect);
                 }

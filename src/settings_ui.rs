@@ -101,7 +101,7 @@ impl PhotosApp {
             SettingsTab::Appearance => 820.0,
             SettingsTab::Editing => 310.0 + (format_rows - 1) as f32 * 30.0,
             SettingsTab::Performance => 460.0,
-            SettingsTab::Slideshow => 232.0,
+            SettingsTab::Slideshow => 334.0,
             SettingsTab::Shortcuts => content_viewport.h,
         };
         let max_settings_scroll = (content_height - content_viewport.h).max(0.0);
@@ -901,7 +901,7 @@ impl PhotosApp {
 
         if self.settings_tab == SettingsTab::Slideshow {
             y = content_top - self.settings_scroll;
-            draw_glass_panel(Rect::new(px, y, pw, 232.0), card_r, &self.palette, true);
+            draw_glass_panel(Rect::new(px, y, pw, 334.0), card_r, &self.palette, true);
             self.text(
                 "Slideshow",
                 px + 12.0,
@@ -929,9 +929,52 @@ impl PhotosApp {
                 self.settings.slideshow_interval_seconds = interval.clamp(1.0, 30.0);
                 changed = true;
             }
+
+            // Transition Effect selector (None | Slide | Dissolve)
+            self.text(
+                "Transition Effect",
+                px + 12.0,
+                y + 124.0,
+                12.0,
+                self.palette.text_muted,
+            );
+            let eff_labels = ["None", "Slide", "Dissolve"];
+            let eff_idx = match self.settings.slideshow_transition_effect {
+                TransitionEffect::None => 0,
+                TransitionEffect::Slide => 1,
+                TransitionEffect::Dissolve => 2,
+            };
+            if let Some(clicked_idx) = self.segmented_bar(
+                Rect::new(px + 12.0, y + 132.0, pw - 24.0, 30.0),
+                &eff_labels,
+                eff_idx,
+            ) {
+                self.settings.slideshow_transition_effect = match clicked_idx {
+                    0 => TransitionEffect::None,
+                    1 => TransitionEffect::Slide,
+                    _ => TransitionEffect::Dissolve,
+                };
+                changed = true;
+            }
+
+            // Transition animation speed slider
+            let mut trans_sec = self.settings.slideshow_transition_seconds;
+            let trans_label = format!("{:.2} sec", trans_sec);
+            if self.slider_fmt(
+                Rect::new(px + 12.0, y + 174.0, pw - 24.0, 34.0),
+                "Transition speed",
+                &mut trans_sec,
+                0.05,
+                1.5,
+                &trans_label,
+            ) {
+                self.settings.slideshow_transition_seconds = trans_sec.clamp(0.05, 1.5);
+                changed = true;
+            }
+
             let toggle_w = (pw - 32.0) * 0.5;
             if self.button(
-                Rect::new(px + 12.0, y + 124.0, toggle_w, 30.0),
+                Rect::new(px + 12.0, y + 228.0, toggle_w, 30.0),
                 if self.settings.slideshow_loop {
                     "Loop folder: On"
                 } else {
@@ -944,7 +987,7 @@ impl PhotosApp {
                 changed = true;
             }
             if self.button(
-                Rect::new(px + 20.0 + toggle_w, y + 124.0, toggle_w, 30.0),
+                Rect::new(px + 20.0 + toggle_w, y + 228.0, toggle_w, 30.0),
                 if self.settings.slideshow_fullscreen {
                     "Auto full screen: On"
                 } else {
@@ -969,11 +1012,11 @@ impl PhotosApp {
                     .display(),
             );
             let tip = self.fit_text_to_width(&tip, pw - 24.0, 12);
-            self.text(&tip, px + 12.0, y + 184.0, 12.0, self.palette.text_muted);
+            self.text(&tip, px + 12.0, y + 286.0, 12.0, self.palette.text_muted);
             self.text(
                 "You can remap slideshow keys in the Keyboard tab.",
                 px + 12.0,
-                y + 206.0,
+                y + 308.0,
                 12.0,
                 self.palette.text_muted,
             );

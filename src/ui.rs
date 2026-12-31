@@ -319,6 +319,41 @@ impl UpscaleFilter {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TransitionEffect {
+    None,
+    Slide,
+    Dissolve,
+}
+
+impl TransitionEffect {
+    pub const ALL: [Self; 3] = [Self::None, Self::Slide, Self::Dissolve];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Slide => "Slide",
+            Self::Dissolve => "Dissolve",
+        }
+    }
+
+    pub fn config_value(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Slide => "slide",
+            Self::Dissolve => "dissolve",
+        }
+    }
+
+    pub fn from_config(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "slide" => Self::Slide,
+            _ => Self::Dissolve,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum UpscaleMode {
     Standard,
     Fsr1,
@@ -417,6 +452,10 @@ pub enum ShortcutAction {
     ZoomOut,
     ZoomActual,
     FitToScreen,
+    FitNoMargin,
+    FillScreen,
+    ToggleSplitView,
+    ClosePhoto,
     ToggleFilmstrip,
     ToggleLibrary,
     ToggleGrid,
@@ -440,7 +479,7 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 43] = [
         Self::OpenPhoto,
         Self::Save,
         Self::SaveAs,
@@ -460,6 +499,10 @@ impl ShortcutAction {
         Self::ZoomOut,
         Self::ZoomActual,
         Self::FitToScreen,
+        Self::FitNoMargin,
+        Self::FillScreen,
+        Self::ToggleSplitView,
+        Self::ClosePhoto,
         Self::ToggleFilmstrip,
         Self::ToggleLibrary,
         Self::ToggleGrid,
@@ -502,7 +545,11 @@ impl ShortcutAction {
             Self::ZoomIn => "Zoom in",
             Self::ZoomOut => "Zoom out",
             Self::ZoomActual => "Zoom to 100%",
-            Self::FitToScreen => "Fit to screen",
+            Self::FitToScreen => "Fit to window (with margin)",
+            Self::FitNoMargin => "Fit to window (no margin)",
+            Self::FillScreen => "Fill window (cover)",
+            Self::ToggleSplitView => "Toggle split view",
+            Self::ClosePhoto => "Close photo",
             Self::ToggleFilmstrip => "Toggle filmstrip",
             Self::ToggleLibrary => "Toggle library",
             Self::ToggleGrid => "Toggle grid overlay",
@@ -547,6 +594,10 @@ impl ShortcutAction {
             Self::ZoomOut => "zoom_out",
             Self::ZoomActual => "zoom_actual",
             Self::FitToScreen => "fit_to_screen",
+            Self::FitNoMargin => "fit_no_margin",
+            Self::FillScreen => "fill_screen",
+            Self::ToggleSplitView => "toggle_split_view",
+            Self::ClosePhoto => "close_photo",
             Self::ToggleFilmstrip => "toggle_filmstrip",
             Self::ToggleLibrary => "toggle_library",
             Self::ToggleGrid => "toggle_grid",
@@ -591,6 +642,10 @@ impl ShortcutAction {
             Self::ZoomOut => ("Minus", false, false),
             Self::ZoomActual => ("Key1", false, false),
             Self::FitToScreen => ("Key0", false, false),
+            Self::FitNoMargin => ("Key2", false, false),
+            Self::FillScreen => ("Key3", false, false),
+            Self::ToggleSplitView => ("S", false, false),
+            Self::ClosePhoto => ("Backspace", false, false),
             Self::ToggleFilmstrip => ("F", false, false),
             Self::ToggleLibrary => ("L", true, false),
             Self::ToggleGrid => ("G", false, false),
@@ -770,6 +825,8 @@ pub struct AppSettings {
     pub default_blur_radius: f32,
     pub undo_limit: usize,
     pub slideshow_interval_seconds: f32,
+    pub slideshow_transition_effect: TransitionEffect,
+    pub slideshow_transition_seconds: f32,
     pub slideshow_loop: bool,
     pub slideshow_fullscreen: bool,
     pub realtime_upscale_enabled: bool,
@@ -805,6 +862,8 @@ impl Default for AppSettings {
             default_blur_radius: 16.0,
             undo_limit: 15,
             slideshow_interval_seconds: 3.5,
+            slideshow_transition_effect: TransitionEffect::Dissolve,
+            slideshow_transition_seconds: 0.25,
             slideshow_loop: true,
             slideshow_fullscreen: false,
             realtime_upscale_enabled: false,
@@ -921,6 +980,16 @@ impl AppSettings {
                         }
                     }
                 }
+                "slideshow_transition_effect" => {
+                    s.slideshow_transition_effect = TransitionEffect::from_config(v);
+                }
+                "slideshow_transition_seconds" => {
+                    if let Ok(val) = v.trim().parse::<f32>() {
+                        if val.is_finite() {
+                            s.slideshow_transition_seconds = val.clamp(0.05, 1.5);
+                        }
+                    }
+                }
                 "slideshow_loop" => s.slideshow_loop = v.trim() == "true",
                 "slideshow_fullscreen" => s.slideshow_fullscreen = v.trim() == "true",
                 "realtime_upscale_enabled" => s.realtime_upscale_enabled = v.trim() == "true",
@@ -1007,7 +1076,7 @@ impl AppSettings {
 
     pub fn save(&self) {
         let mut data = format!(
-            "theme_mode={}\ntheme={}\nglass_material={}\nreduce_transparency={}\naccent_hex={}\nglass_opacity={:.2}\ncorner_radius={:.1}\nshow_checkerboard={}\nshow_toasts={}\nshow_hints={}\ndefault_format={}\ndefault_jpeg_quality={}\ndefault_brush_size={:.1}\ndefault_blur_radius={:.1}\nundo_limit={}\nslideshow_interval_seconds={:.1}\nslideshow_loop={}\nslideshow_fullscreen={}\nrealtime_upscale_enabled={}\nrealtime_upscale_mode={}\nrealtime_upscale_factor={:.1}\nrealtime_upscale_filter={}\nrealtime_upscale_sharpen={}\nrealtime_upscale_sharpen_amount={:.2}\nfsr_easu_enabled={}\nfsr_rcas_sharpness={:.2}\nfsr_anti_ringing={:.2}\nnis_sharpness={:.2}\nscroll_sensitivity={:.2}\n",
+            "theme_mode={}\ntheme={}\nglass_material={}\nreduce_transparency={}\naccent_hex={}\nglass_opacity={:.2}\ncorner_radius={:.1}\nshow_checkerboard={}\nshow_toasts={}\nshow_hints={}\ndefault_format={}\ndefault_jpeg_quality={}\ndefault_brush_size={:.1}\ndefault_blur_radius={:.1}\nundo_limit={}\nslideshow_interval_seconds={:.1}\nslideshow_transition_effect={}\nslideshow_transition_seconds={:.2}\nslideshow_loop={}\nslideshow_fullscreen={}\nrealtime_upscale_enabled={}\nrealtime_upscale_mode={}\nrealtime_upscale_factor={:.1}\nrealtime_upscale_filter={}\nrealtime_upscale_sharpen={}\nrealtime_upscale_sharpen_amount={:.2}\nfsr_easu_enabled={}\nfsr_rcas_sharpness={:.2}\nfsr_anti_ringing={:.2}\nnis_sharpness={:.2}\nscroll_sensitivity={:.2}\n",
             self.theme_mode.label(),
             self.theme.label(),
             self.glass_material.config_value(),
@@ -1024,6 +1093,8 @@ impl AppSettings {
             self.default_blur_radius,
             self.undo_limit,
             self.slideshow_interval_seconds,
+            self.slideshow_transition_effect.config_value(),
+            self.slideshow_transition_seconds,
             self.slideshow_loop,
             self.slideshow_fullscreen,
             self.realtime_upscale_enabled,
