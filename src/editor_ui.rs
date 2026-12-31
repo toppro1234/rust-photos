@@ -1,13 +1,232 @@
 use super::*;
 
 impl PhotosApp {
+    fn draw_split_view_canvas(&mut self, canvas_rect: Rect) {
+        // Determine next photo path in folder
+        let next_path = self.current_path.as_ref().and_then(|cur| {
+            if self.folder_images.len() < 2 {
+                return None;
+            }
+            let pos = self.folder_images.iter().position(|p| p == cur)?;
+            Some(self.folder_images[(pos + 1) % self.folder_images.len()].clone())
+        });
+
+        // Poll background decode for right-hand photo
+        if let Some(ref rx) = self.split_next_rx {
+            if let Ok((p, img)) = rx.try_recv() {
+                if next_path.as_ref() == Some(&p) {
+                    self.split_next_tex = None;
+                    self.split_next_tex = Some(rgba_to_tex(&img));
+                    self.split_next_path = Some(p);
+                    self.split_right_fit_pending = true;
+                }
+                self.split_next_rx = None;
+            }
+        }
+
+        // Kick off background load if target next photo changed
+        if let Some(ref np) = next_path {
+            if self.split_next_path.as_ref() != Some(np) && self.split_next_rx.is_none() {
+                self.split_next_tex = None;
+                self.split_next_path = Some(np.clone());
+                self.split_right_fit_pending = true;
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.split_next_rx = Some(rx);
+                let target = np.clone();
+                std::thread::spawn(move || {
+                    if let Ok(img) = load_any_image(&target) {
+                        let _ = tx.send((target, img));
+                    }
+                });
+            }
+        } else {
+            self.split_next_path = None;
+            self.split_next_tex = None;
+            self.split_next_rx = None;
+        }
+
+        if self.split_right_fit_pending && self.split_next_tex.is_some() {
+            self.fit_split_pane(1);
+        }
+
+        // Optional light backdrop
+        if self.canvas_light_bg {
+            draw_rectangle(
+                canvas_rect.x,
+                canvas_rect.y,
+                canvas_rect.w,
+                canvas_rect.h,
+                Color::from_rgba(232, 234, 238, 255),
+            );
+        }
+
+        let half_w = (canvas_rect.w * 0.5).max(1.0);
+        let left_pane = Rect::new(canvas_rect.x, canvas_rect.y, half_w - 1.0, canvas_rect.h);
+        let right_pane = Rect::new(
+            canvas_rect.x + half_w + 1.0,
+            canvas_rect.y,
+            half_w - 1.0,
+            canvas_rect.h,
+        );
+
+        let m = vec2(mouse_position().0, mouse_position().1);
+        if is_mouse_button_released(MouseButton::Left) {
+            self.split_panning = false;
+        }
+        if !self.ui_blocked && is_mouse_button_pressed(MouseButton::Left) {
+            if left_pane.contains(m) {
+                self.split_active_pane = 0;
+                self.split_panning = true;
+                self.split_pan_last = m;
+            } else if right_pane.contains(m) {
+                self.split_active_pane = 1;
+                self.split_panning = true;
+                self.split_pan_last = m;
+            }
+        }
+        if !self.ui_blocked && self.split_panning && is_mouse_button_down(MouseButton::Left) {
+            let delta = m - self.split_pan_last;
+            self.split_pan_last = m;
+            if self.split_active_pane == 0 {
+                self.pan += delta;
+            } else {
+                self.split_right_pan += delta;
+            }
+        }
+        if !self.ui_blocked {
+            let wheel = self.scroll_delta();
+            if wheel.abs() > f32::EPSILON {
+                let factor = if wheel > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                if left_pane.contains(m) {
+                    self.split_active_pane = 0;
+                    self.zoom = (self.zoom * factor).clamp(0.1, 8.0);
+                } else if right_pane.contains(m) {
+                    self.split_active_pane = 1;
+                    self.split_right_zoom = (self.split_right_zoom * factor).clamp(0.1, 8.0);
+                }
+            }
+        }
+
+        let gl = unsafe { get_internal_gl() };
+        let draw_pane_tex = |gl: &mut macroquad::prelude::InternalGlContext<'_>,
+                             tex: &Texture2D,
+                             pane: Rect,
+                             zoom: f32,
+                             pan: Vec2| {
+            let tw = tex.width();
+            let th = tex.height();
+            if tw <= 1.0 || th <= 1.0 {
+                return;
+            }
+            gl.quad_gl.scissor(Some((
+                pane.x as i32,
+                pane.y as i32,
+                pane.w as i32,
+                pane.h as i32,
+            )));
+            let dw = tw * zoom;
+            let dh = th * zoom;
+            let dx = pane.x + pane.w * 0.5 + pan.x - dw * 0.5;
+            let dy = pane.y + pane.h * 0.5 + pan.y - dh * 0.5;
+            draw_texture_ex(
+                tex,
+                dx,
+                dy,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(dw, dh)),
+                    ..Default::default()
+                },
+            );
+            gl.quad_gl.scissor(None);
+        };
+
+        // Left pane: current photo
+        draw_pane_tex(&mut { gl }, &self.display_tex, left_pane, self.zoom, self.pan);
+
+        // Right pane: next photo
+        if let Some(ref tex) = self.split_next_tex {
+            let gl2 = unsafe { get_internal_gl() };
+            draw_pane_tex(
+                &mut { gl2 },
+                tex,
+                right_pane,
+                self.split_right_zoom,
+                self.split_right_pan,
+            );
+        } else {
+            let msg = if next_path.is_some() {
+                "Loading next photo..."
+            } else {
+                "No next photo in folder"
+            };
+            let mw = measure_text(msg, self.ui_font.as_ref(), 14, 1.0).width;
+            self.text(
+                msg,
+                right_pane.x + (right_pane.w - mw) * 0.5,
+                right_pane.y + right_pane.h * 0.5,
+                14.0,
+                self.palette.text_muted,
+            );
+        }
+
+        // Active accent bars on selected pane (PhotoScape X style)
+        let active_rect = if self.split_active_pane == 0 {
+            left_pane
+        } else {
+            right_pane
+        };
+        draw_rectangle(active_rect.x, active_rect.y, active_rect.w, 2.5, self.palette.accent_bright);
+        draw_rectangle(
+            active_rect.x,
+            active_rect.y + active_rect.h - 2.5,
+            active_rect.w,
+            2.5,
+            self.palette.accent_bright,
+        );
+
+        // Center divider
+        draw_line(
+            canvas_rect.x + half_w,
+            canvas_rect.y,
+            canvas_rect.x + half_w,
+            canvas_rect.y + canvas_rect.h,
+            2.0,
+            self.palette.border,
+        );
+
+        // Subtle filename pills at bottom of each pane
+        let draw_pane_label = |app: &PhotosApp, pane: Rect, path: Option<&PathBuf>, active: bool| {
+            if let Some(p) = path {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let fit = app.fit_text_to_width(&name, (pane.w - 40.0).max(40.0), 11);
+                let tw = measure_text(&fit, app.ui_font.as_ref(), 11, 1.0).width;
+                let pill = Rect::new(pane.x + 12.0, pane.y + pane.h - 30.0, tw + 16.0, 20.0);
+                draw_rounded_rect(pill, 6.0, Color::from_rgba(16, 18, 24, if active { 225 } else { 175 }));
+                if active {
+                    draw_rounded_rect_lines(pill, 6.0, 1.0, app.palette.accent_bright);
+                }
+                app.text(&fit, pill.x + 8.0, pill.y + 14.0, 11.0, Color::from_rgba(235, 238, 245, 245));
+            }
+        };
+        draw_pane_label(self, left_pane, self.current_path.as_ref(), self.split_active_pane == 0);
+        draw_pane_label(self, right_pane, next_path.as_ref(), self.split_active_pane == 1);
+    }
+
     pub(super) fn draw_canvas(&mut self, compare_orig: bool) {
         let editing = self.mode == EditorMode::Single;
         let (top, bottom, left, right) = if self.slideshow_active {
             (0.0, 0.0, 0.0, screen_width())
         } else {
             (
-                62.0,
+                if !editing && self.viewer_photo_open {
+                    100.0
+                } else {
+                    62.0
+                },
                 if self.show_filmstrip { 128.0 } else { 54.0 },
                 self.canvas_left(),
                 self.canvas_right(),
@@ -42,6 +261,20 @@ impl PhotosApp {
             && self.base_img.height() <= 1
         {
             return;
+        }
+
+        // PhotoScape X style Split (2-up) View: current photo left, next photo right
+        if !editing
+            && self.viewer_photo_open
+            && self.browser_split_view
+            && !self.slideshow_active
+        {
+            self.draw_split_view_canvas(canvas_rect);
+            return;
+        } else if self.split_next_tex.is_some() || self.split_next_rx.is_some() {
+            self.split_next_path = None;
+            self.split_next_tex = None;
+            self.split_next_rx = None;
         }
 
         let iw = self.base_img.width() as f32;

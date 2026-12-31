@@ -1729,6 +1729,62 @@ enum LibraryTab {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum BrowserViewMode {
+    Grid,
+    List,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrowserFilter {
+    All,
+    Photos,
+    Landscape,
+    Portrait,
+    Square,
+    Jpeg,
+    Png,
+    Gif,
+    Tiff,
+    Webp,
+    Bmp,
+    Raw,
+}
+
+impl BrowserFilter {
+    const ALL: [Self; 12] = [
+        Self::All,
+        Self::Photos,
+        Self::Landscape,
+        Self::Portrait,
+        Self::Square,
+        Self::Jpeg,
+        Self::Png,
+        Self::Gif,
+        Self::Tiff,
+        Self::Webp,
+        Self::Bmp,
+        Self::Raw,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Photos => "Photos",
+            Self::Landscape => "Landscape",
+            Self::Portrait => "Portrait",
+            Self::Square => "Square",
+            Self::Jpeg => "JPEG",
+            Self::Png => "PNG",
+            Self::Gif => "GIF",
+            Self::Tiff => "TIFF",
+            Self::Webp => "WEBP",
+            Self::Bmp => "BMP",
+            Self::Raw => "RAW",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum LibrarySortMode {
     NameAsc,
     NameDesc,
@@ -2684,6 +2740,30 @@ struct PhotosApp {
     editor_photo_snapshot: Option<EditorPhotoSnapshot>,
     photo_load_target: Option<EditorMode>,
     edit_has_image: bool,
+    viewer_photo_open: bool,
+    browser_view_mode: BrowserViewMode,
+    browser_filter: BrowserFilter,
+    browser_filter_open: bool,
+    browser_history: Vec<PathBuf>,
+    browser_history_idx: Option<usize>,
+    browser_selected_path: Option<PathBuf>,
+    browser_last_click: Option<(PathBuf, f64)>,
+    browser_dims_cache: HashMap<PathBuf, (u32, u32)>,
+    browser_split_view: bool,
+    split_active_pane: u8,
+    split_right_zoom: f32,
+    split_right_pan: Vec2,
+    split_panning: bool,
+    split_pan_last: Vec2,
+    split_right_fit_pending: bool,
+    split_next_path: Option<PathBuf>,
+    split_next_tex: Option<Texture2D>,
+    split_next_rx: Option<Receiver<(PathBuf, RgbaImage)>>,
+    browser_grid_scroll: usize,
+    browser_grid_scrolling: bool,
+    browser_grid_drag_offset: f32,
+    browser_list_scroll: usize,
+    browser_size_dragging: bool,
     folder_images: Vec<PathBuf>,
     original_img: Option<RgbaImage>,
     base_img: RgbaImage,
@@ -3334,6 +3414,30 @@ impl PhotosApp {
             editor_photo_snapshot: None,
             photo_load_target: None,
             edit_has_image: false,
+            viewer_photo_open: false,
+            browser_view_mode: BrowserViewMode::Grid,
+            browser_filter: BrowserFilter::All,
+            browser_filter_open: false,
+            browser_history: Vec::new(),
+            browser_history_idx: None,
+            browser_selected_path: None,
+            browser_last_click: None,
+            browser_dims_cache: HashMap::new(),
+            browser_split_view: false,
+            split_active_pane: 0,
+            split_right_zoom: 1.0,
+            split_right_pan: Vec2::ZERO,
+            split_panning: false,
+            split_pan_last: Vec2::ZERO,
+            split_right_fit_pending: true,
+            split_next_path: None,
+            split_next_tex: None,
+            split_next_rx: None,
+            browser_grid_scroll: 0,
+            browser_grid_scrolling: false,
+            browser_grid_drag_offset: 0.0,
+            browser_list_scroll: 0,
+            browser_size_dragging: false,
             folder_images: Vec::new(),
             original_img: None,
             base_img: img,
@@ -3774,6 +3878,10 @@ impl PhotosApp {
 
     fn reset_loaded_photo_state(&mut self, path: Option<PathBuf>) {
         self.edit_has_image = self.mode == EditorMode::Single;
+        if self.mode == EditorMode::Viewer && path.is_some() {
+            self.viewer_photo_open = true;
+            self.browser_filter_open = false;
+        }
 
         // Invalidate upscale cache when loading new image
         self.mark_preview_source_changed();
@@ -3908,12 +4016,26 @@ impl PhotosApp {
             self.set_toast("Select a photo in Viewer first");
             return;
         }
+        let right_target = if self.browser_split_view && self.split_active_pane == 1 {
+            self.split_next_path.clone()
+        } else {
+            None
+        };
         self.viewer_photo_snapshot = Some(self.snapshot_viewer_photo());
         self.viewer_menu_open = false;
         self.ocr_panel_open = false;
+        self.browser_split_view = false;
+        self.split_active_pane = 0;
+        self.split_next_path = None;
+        self.split_next_tex = None;
+        self.split_next_rx = None;
         self.mode = EditorMode::Single;
         self.side_tab = SideTab::Adjust;
         self.sidebar_scroll = 0.0;
+        if let Some(p) = right_target {
+            self.begin_load_photo(p);
+            return;
+        }
         if self.preview_img.width() <= 1 && self.base_img.width() > 1 {
             self.preview_img = make_proxy(&self.base_img, 2000);
         }
@@ -3985,7 +4107,13 @@ impl PhotosApp {
 
     fn perform_photo_action(&mut self, action: PendingPhotoAction) {
         match action {
-            PendingPhotoAction::Close => self.clear_editor_document(),
+            PendingPhotoAction::Close => {
+                if self.mode == EditorMode::Viewer {
+                    self.close_viewer_photo();
+                } else {
+                    self.clear_editor_document();
+                }
+            }
             PendingPhotoAction::Step(delta) => self.step_folder_photo_now(delta),
             PendingPhotoAction::Load(path) => self.begin_load_photo(path),
         }
@@ -4385,6 +4513,10 @@ impl PhotosApp {
     }
 
     fn select_library_folder(&mut self, path: &Path) {
+        if self.mode == EditorMode::Viewer && !self.viewer_photo_open {
+            self.navigate_browser_to(path.to_path_buf(), true);
+            return;
+        }
         if let Err(error) = self.index_directory_images(path) {
             self.set_toast(&format!("Cannot read folder: {}", error));
             return;
@@ -4401,6 +4533,140 @@ impl PhotosApp {
             self.start_load_photo(first_image);
         } else {
             self.set_toast("No supported photos in this folder");
+        }
+    }
+
+    fn close_viewer_photo(&mut self) {
+        self.viewer_photo_open = false;
+        self.browser_split_view = false;
+        self.split_active_pane = 0;
+        self.split_right_zoom = 1.0;
+        self.split_right_pan = Vec2::ZERO;
+        self.split_panning = false;
+        self.split_right_fit_pending = true;
+        self.split_next_path = None;
+        self.split_next_tex = None;
+        self.split_next_rx = None;
+        self.ocr_panel_open = false;
+        self.viewer_menu_open = false;
+        self.show_info = false;
+        self.current_path = None;
+        self.original_img = None;
+        self.base_img = RgbaImage::new(1, 1);
+        self.preview_img = RgbaImage::new(1, 1);
+        self.upscale_cache_key = None;
+        self.upscale_cache_tex = None;
+        self.display_tex = Texture2D::empty();
+        self.orig_tex = Texture2D::empty();
+        self.current_file_size = None;
+        self.exif_info.clear();
+        self.fit_to_screen();
+    }
+
+    fn navigate_browser_to(&mut self, dir: PathBuf, record_history: bool) {
+        if let Err(error) = self.index_directory_images(&dir) {
+            self.set_toast(&format!("Cannot read folder: {}", error));
+            return;
+        }
+        self.browser_selected_path = None;
+        self.browser_grid_scroll = 0;
+        self.browser_list_scroll = 0;
+        self.browser_filter_open = false;
+        if record_history {
+            let push = match self.browser_history_idx {
+                Some(idx) => self.browser_history.get(idx) != Some(&dir),
+                None => true,
+            };
+            if push {
+                if let Some(idx) = self.browser_history_idx {
+                    self.browser_history.truncate(idx + 1);
+                }
+                self.browser_history.push(dir);
+                self.browser_history_idx = Some(self.browser_history.len() - 1);
+            }
+        }
+    }
+
+    fn browser_back(&mut self) {
+        if let Some(idx) = self.browser_history_idx {
+            if idx > 0 {
+                let target_idx = idx - 1;
+                let dir = self.browser_history[target_idx].clone();
+                self.browser_history_idx = Some(target_idx);
+                self.navigate_browser_to(dir, false);
+            }
+        }
+    }
+
+    fn browser_forward(&mut self) {
+        if let Some(idx) = self.browser_history_idx {
+            if idx + 1 < self.browser_history.len() {
+                let target_idx = idx + 1;
+                let dir = self.browser_history[target_idx].clone();
+                self.browser_history_idx = Some(target_idx);
+                self.navigate_browser_to(dir, false);
+            }
+        }
+    }
+
+    fn browser_parent(&mut self) {
+        if let Some(parent) = self
+            .library_selected_dir
+            .as_ref()
+            .and_then(|d| d.parent().map(|p| p.to_path_buf()))
+        {
+            self.navigate_browser_to(parent, true);
+        }
+    }
+
+    fn browser_refresh(&mut self) {
+        if let Some(dir) = self.library_selected_dir.clone() {
+            self.browser_dims_cache.clear();
+            self.navigate_browser_to(dir, false);
+        }
+    }
+
+    fn browser_dims(&mut self, path: &Path) -> Option<(u32, u32)> {
+        if let Some(&dims) = self.browser_dims_cache.get(path) {
+            return Some(dims);
+        }
+        if ai_bridge::is_raw_path(path) {
+            return None;
+        }
+        if let Ok(dims) = image::image_dimensions(path) {
+            self.browser_dims_cache.insert(path.to_path_buf(), dims);
+            return Some(dims);
+        }
+        None
+    }
+
+    fn path_matches_browser_filter(&mut self, path: &Path, filter: BrowserFilter) -> bool {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        match filter {
+            BrowserFilter::All | BrowserFilter::Photos => true,
+            BrowserFilter::Landscape => self
+                .browser_dims(path)
+                .map(|(w, h)| w > h)
+                .unwrap_or(false),
+            BrowserFilter::Portrait => self
+                .browser_dims(path)
+                .map(|(w, h)| h > w)
+                .unwrap_or(false),
+            BrowserFilter::Square => self
+                .browser_dims(path)
+                .map(|(w, h)| w == h && w > 0)
+                .unwrap_or(false),
+            BrowserFilter::Jpeg => matches!(ext.as_str(), "jpg" | "jpeg" | "jfif"),
+            BrowserFilter::Png => ext == "png",
+            BrowserFilter::Gif => ext == "gif",
+            BrowserFilter::Tiff => matches!(ext.as_str(), "tif" | "tiff"),
+            BrowserFilter::Webp => ext == "webp",
+            BrowserFilter::Bmp => ext == "bmp",
+            BrowserFilter::Raw => ai_bridge::is_raw_path(path),
         }
     }
 
@@ -5303,6 +5569,9 @@ impl PhotosApp {
     }
 
     fn library_panel_width(&self) -> f32 {
+        if self.mode == EditorMode::Viewer && self.viewer_photo_open {
+            return 0.0;
+        }
         let sidebar_width = if self.mode == EditorMode::Viewer {
             0.0
         } else {
@@ -5319,13 +5588,35 @@ impl PhotosApp {
 
     /// Returns the canvas viewport rect matching the same layout as draw_canvas().
     fn canvas_view_rect(&self) -> Rect {
-        let top = 62.0;
+        let top = if self.mode == EditorMode::Viewer && self.viewer_photo_open {
+            100.0
+        } else {
+            62.0
+        };
         let bottom = if self.show_filmstrip { 128.0 } else { 54.0 };
         let left = self.canvas_left();
         let right = self.canvas_right();
         let cw = (right - left).max(0.0);
         let ch = (screen_height() - top - bottom).max(0.0);
         Rect::new(left, top, cw, ch)
+    }
+
+    fn fit_split_pane(&mut self, pane_idx: u8) {
+        let cr = self.canvas_view_rect();
+        let pane_w = (cr.w * 0.5 - 40.0).max(40.0);
+        let pane_h = (cr.h - 40.0).max(40.0);
+        if pane_idx == 0 {
+            let tw = self.display_tex.width().max(self.base_img.width() as f32).max(1.0);
+            let th = self.display_tex.height().max(self.base_img.height() as f32).max(1.0);
+            self.zoom = (pane_w / tw).min(pane_h / th).clamp(0.1, 8.0);
+            self.pan = Vec2::ZERO;
+        } else if let Some(ref tex) = self.split_next_tex {
+            let tw = tex.width().max(1.0);
+            let th = tex.height().max(1.0);
+            self.split_right_zoom = (pane_w / tw).min(pane_h / th).clamp(0.1, 8.0);
+            self.split_right_pan = Vec2::ZERO;
+            self.split_right_fit_pending = false;
+        }
     }
 
     /// Normalized scroll delta: 1.0 per notch, scaled by sensitivity setting.
@@ -9148,11 +9439,22 @@ impl PhotosApp {
             && cmp_rect.contains(m)
             && is_mouse_button_down(MouseButton::Left);
 
-        self.draw_canvas(compare_orig);
-        if self.show_filmstrip && (self.mode != EditorMode::Single || self.edit_has_image) {
+        let in_viewer_browser = self.mode == EditorMode::Viewer && !self.viewer_photo_open;
+        if in_viewer_browser {
+            self.draw_viewer_browser();
+        } else {
+            self.draw_canvas(compare_orig);
+        }
+        if self.show_filmstrip
+            && !in_viewer_browser
+            && (self.mode != EditorMode::Single || self.edit_has_image)
+        {
             self.draw_filmstrip();
         }
-        if self.show_info && (self.mode != EditorMode::Single || self.edit_has_image) {
+        if self.show_info
+            && !in_viewer_browser
+            && (self.mode != EditorMode::Single || self.edit_has_image)
+        {
             self.draw_info_overlay();
         }
         if self.layers_strip_width() > 0.0 {
@@ -9174,14 +9476,16 @@ impl PhotosApp {
                 self.draw_empty_editor_sidebar();
             }
         }
-        if self.mode == EditorMode::Viewer
+        if (self.mode == EditorMode::Viewer && self.viewer_photo_open)
             || (self.mode == EditorMode::Single && self.edit_has_image)
         {
             self.draw_bottom_bar();
         }
         self.draw_document_controls();
-        self.draw_library_panel();
-        self.draw_library_options_popup();
+        if !(self.mode == EditorMode::Viewer && self.viewer_photo_open) {
+            self.draw_library_panel();
+            self.draw_library_options_popup();
+        }
         if self.show_settings {
             self.ui_blocked = self.show_quit_confirm;
             self.draw_settings_overlay();

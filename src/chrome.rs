@@ -1395,28 +1395,178 @@ impl PhotosApp {
     }
 
     pub(super) fn draw_document_controls(&mut self) {
-        if self.mode != EditorMode::Single || !self.edit_has_image {
+        let in_edit = self.mode == EditorMode::Single && self.edit_has_image;
+        let in_viewer_photo = self.mode == EditorMode::Viewer && self.viewer_photo_open;
+        if !in_edit && !in_viewer_photo {
             return;
         }
-        let x = self.canvas_left() + 12.0;
-        let y = 66.0;
-        let size = 28.0;
-        if self.button(Rect::new(x, y, size, size), "X", false, false) {
+
+        if in_edit {
+            let x = self.canvas_left() + 12.0;
+            let y = 66.0;
+            let size = 28.0;
+            if self.button(Rect::new(x, y, size, size), "X", false, false) {
+                self.request_photo_action(PendingPhotoAction::Close);
+            }
+            if !self.folder_images.is_empty() {
+                if self.button(Rect::new(x + size + 4.0, y, size, size), "<", false, false) {
+                    self.step_folder_photo(-1);
+                }
+                if self.button(
+                    Rect::new(x + (size + 4.0) * 2.0, y, size, size),
+                    ">",
+                    false,
+                    false,
+                ) {
+                    self.step_folder_photo(1);
+                }
+            }
+            return;
+        }
+
+        // Dedicated Photo View sub-bar (clean, PhotoScape X style)
+        let sw = screen_width();
+        let bar = Rect::new(10.0, 60.0, (sw - 20.0).max(200.0), 34.0);
+        draw_glass_panel(bar, 10.0, &self.palette, false);
+        let m = vec2(mouse_position().0, mouse_position().1);
+        let by = bar.y + 4.0;
+        let bs = 26.0;
+
+        let draw_nav_icon = |app: &PhotosApp, rect: Rect, kind: u8, enabled: bool| -> bool {
+            let hov = !app.ui_blocked && enabled && rect.contains(m);
+            if hov {
+                draw_rounded_rect(rect, 6.0, app.palette.btn_hover);
+            }
+            let col = if !enabled {
+                Color::new(
+                    app.palette.text_muted.r,
+                    app.palette.text_muted.g,
+                    app.palette.text_muted.b,
+                    0.35,
+                )
+            } else if hov {
+                app.palette.text_primary
+            } else {
+                app.palette.text_muted
+            };
+            let cx = rect.x + rect.w * 0.5;
+            let cy = rect.y + rect.h * 0.5;
+            match kind {
+                0 => {
+                    // Close X
+                    draw_line(cx - 5.0, cy - 5.0, cx + 5.0, cy + 5.0, 1.6, col);
+                    draw_line(cx + 5.0, cy - 5.0, cx - 5.0, cy + 5.0, 1.6, col);
+                }
+                1 => {
+                    // Prev <
+                    draw_line(cx + 3.0, cy - 6.0, cx - 3.0, cy, 1.6, col);
+                    draw_line(cx - 3.0, cy, cx + 3.0, cy + 6.0, 1.6, col);
+                }
+                _ => {
+                    // Next >
+                    draw_line(cx - 3.0, cy - 6.0, cx + 3.0, cy, 1.6, col);
+                    draw_line(cx + 3.0, cy, cx - 3.0, cy + 6.0, 1.6, col);
+                }
+            }
+            hov && is_mouse_button_pressed(MouseButton::Left)
+        };
+
+        let close_r = Rect::new(bar.x + 8.0, by, bs, bs);
+        if draw_nav_icon(self, close_r, 0, true) {
             self.request_photo_action(PendingPhotoAction::Close);
         }
-        if self.folder_images.is_empty() {
-            return;
-        }
-        if self.button(Rect::new(x + size + 4.0, y, size, size), "<", false, false) {
+        self.draw_icon_tooltip(close_r, "Close photo (back to browser)");
+
+        let has_folder = !self.folder_images.is_empty();
+        let prev_r = Rect::new(close_r.x + bs + 4.0, by, bs, bs);
+        if draw_nav_icon(self, prev_r, 1, has_folder) {
             self.step_folder_photo(-1);
         }
-        if self.button(
-            Rect::new(x + (size + 4.0) * 2.0, y, size, size),
-            ">",
-            false,
-            false,
-        ) {
+        self.draw_icon_tooltip(prev_r, "Previous photo");
+
+        let next_r = Rect::new(prev_r.x + bs + 4.0, by, bs, bs);
+        if draw_nav_icon(self, next_r, 2, has_folder) {
             self.step_folder_photo(1);
+        }
+        self.draw_icon_tooltip(next_r, "Next photo");
+
+        // Center Single / Split View vector icon toggle
+        let cx = sw * 0.5;
+        let single_r = Rect::new(cx - 30.0, by, 28.0, bs);
+        let split_r = Rect::new(cx + 2.0, by, 28.0, bs);
+        for (rect, is_split, tip) in [
+            (single_r, false, "Single view"),
+            (split_r, true, "Split view (current + next)"),
+        ] {
+            let active = self.browser_split_view == is_split;
+            let hov = !self.ui_blocked && rect.contains(m);
+            if active {
+                draw_rounded_rect(
+                    rect,
+                    6.0,
+                    Color::new(
+                        self.palette.accent.r,
+                        self.palette.accent.g,
+                        self.palette.accent.b,
+                        0.32,
+                    ),
+                );
+                draw_rounded_rect_lines(rect, 6.0, 1.2, self.palette.accent_bright);
+            } else if hov {
+                draw_rounded_rect(rect, 6.0, self.palette.btn_hover);
+            }
+            let ic = if active {
+                self.palette.accent_bright
+            } else {
+                self.palette.text_muted
+            };
+            let ix = rect.x + 6.0;
+            let iy = rect.y + 6.0;
+            draw_rectangle_lines(ix, iy, 16.0, 14.0, 1.3, ic);
+            if is_split {
+                draw_line(ix + 8.0, iy, ix + 8.0, iy + 14.0, 1.3, ic);
+            }
+            if hov && is_mouse_button_pressed(MouseButton::Left) && self.browser_split_view != is_split {
+                if is_split {
+                    self.browser_split_view = true;
+                    self.split_active_pane = 0;
+                    self.fit_split_pane(0);
+                    self.split_right_fit_pending = true;
+                } else {
+                    let right_target = if self.split_active_pane == 1 {
+                        self.split_next_path.clone()
+                    } else {
+                        None
+                    };
+                    self.browser_split_view = false;
+                    self.split_active_pane = 0;
+                    if let Some(p) = right_target {
+                        self.start_load_photo(p);
+                    } else {
+                        self.fit_to_screen();
+                    }
+                }
+            }
+            self.draw_icon_tooltip(rect, tip);
+        }
+
+        // Right counter (e.g. "2 / 4")
+        if has_folder {
+            if let Some(pos) = self
+                .current_path
+                .as_ref()
+                .and_then(|cur| self.folder_images.iter().position(|p| p == cur))
+            {
+                let lbl = format!("{} / {}", pos + 1, self.folder_images.len());
+                let tw = measure_text(&lbl, self.ui_font.as_ref(), 12, 1.0).width;
+                self.text(
+                    &lbl,
+                    bar.x + bar.w - tw - 12.0,
+                    bar.y + 21.0,
+                    12.0,
+                    self.palette.text_muted,
+                );
+            }
         }
     }
 
@@ -1971,6 +2121,11 @@ impl PhotosApp {
             );
         }
 
+        let in_split = self.mode == EditorMode::Viewer
+            && self.viewer_photo_open
+            && self.browser_split_view;
+        let active_right = in_split && self.split_active_pane == 1;
+
         let compact_controls = sw >= 800.0 && sw < 1000.0;
         let fit_rect = Rect::new(
             if compact_controls { 582.0 } else { sw - 320.0 },
@@ -1979,10 +2134,19 @@ impl PhotosApp {
             24.0,
         );
         if self.button(fit_rect, "Fit", false, false) {
-            self.fit_to_screen();
+            if in_split {
+                self.fit_split_pane(self.split_active_pane);
+            } else {
+                self.fit_to_screen();
+            }
         }
         self.draw_shortcut_tooltip(fit_rect, "Fit to screen", ShortcutAction::FitToScreen);
-        let z_txt = format!("{:.0}%", self.zoom * 100.0);
+        let mut z = if active_right {
+            self.split_right_zoom
+        } else {
+            self.zoom
+        };
+        let z_txt = format!("{:.0}%", z * 100.0);
         self.text(
             &z_txt,
             if compact_controls { 636.0 } else { sw - 262.0 },
@@ -1991,7 +2155,6 @@ impl PhotosApp {
             self.palette.text_primary,
         );
 
-        let mut z = self.zoom;
         let bar_x = if compact_controls { 676.0 } else { sw - 206.0 };
         let bar_w = if compact_controls {
             (sw - bar_x - 10.0).clamp(80.0, 170.0)
@@ -2011,10 +2174,18 @@ impl PhotosApp {
         if !self.ui_blocked && hit.contains(m) && is_mouse_button_down(MouseButton::Left) {
             let nt = ((m.x - bar_x) / bar_w).clamp(0.0, 1.0);
             let target_z = 0.1 + nt * 7.9;
-            let canvas_rect = self.canvas_view_rect();
-            let anchor = vec2(canvas_rect.x + canvas_rect.w * 0.5, canvas_rect.y + canvas_rect.h * 0.5);
-            self.apply_zoom(target_z / self.zoom.max(0.001), anchor, canvas_rect);
-            z = self.zoom; // read back actual zoom after clamp/snap
+            if active_right {
+                self.split_right_zoom = target_z.clamp(0.1, 8.0);
+                z = self.split_right_zoom;
+            } else if in_split {
+                self.zoom = target_z.clamp(0.1, 8.0);
+                z = self.zoom;
+            } else {
+                let canvas_rect = self.canvas_view_rect();
+                let anchor = vec2(canvas_rect.x + canvas_rect.w * 0.5, canvas_rect.y + canvas_rect.h * 0.5);
+                self.apply_zoom(target_z / self.zoom.max(0.001), anchor, canvas_rect);
+                z = self.zoom; // read back actual zoom after clamp/snap
+            }
         }
 
         // Draw track fill and thumb using the current (post-interaction) zoom
