@@ -2763,6 +2763,11 @@ struct PhotosApp {
     browser_view_mode: BrowserViewMode,
     browser_filter: BrowserFilter,
     browser_filter_open: bool,
+    browser_subfolders: Vec<PathBuf>,
+    browser_subfolders_open: bool,
+    browser_subfolders_overflow_open: bool,
+    browser_subfolders_overflow_scroll: usize,
+    browser_subfolders_overflow_scrolling: bool,
     browser_history: Vec<PathBuf>,
     browser_history_idx: Option<usize>,
     browser_selected_path: Option<PathBuf>,
@@ -3459,6 +3464,11 @@ impl PhotosApp {
             browser_view_mode: BrowserViewMode::Grid,
             browser_filter: BrowserFilter::All,
             browser_filter_open: false,
+            browser_subfolders: Vec::new(),
+            browser_subfolders_open: true,
+            browser_subfolders_overflow_open: false,
+            browser_subfolders_overflow_scroll: 0,
+            browser_subfolders_overflow_scrolling: false,
             browser_history: Vec::new(),
             browser_history_idx: None,
             browser_selected_path: None,
@@ -3933,6 +3943,7 @@ impl PhotosApp {
         if self.mode == EditorMode::Viewer && path.is_some() {
             self.viewer_photo_open = true;
             self.browser_filter_open = false;
+            self.browser_subfolders_overflow_open = false;
         }
 
         // Invalidate upscale cache when loading new image
@@ -4604,12 +4615,21 @@ impl PhotosApp {
 
     fn index_directory_images(&mut self, dir: &Path) -> Result<(), String> {
         self.folder_images.clear();
+        self.browser_subfolders.clear();
         self.library_selected_dir = Some(dir.to_path_buf());
         let entries = std::fs::read_dir(dir).map_err(|error| error.to_string())?;
         let mut paths = Vec::new();
+        let mut subfolders = Vec::new();
         for entry in entries {
-            let path = entry.map_err(|error| error.to_string())?.path();
-            if path.is_file()
+            let entry = entry.map_err(|error| error.to_string())?;
+            let path = entry.path();
+            let is_dir = entry
+                .file_type()
+                .map(|ft| ft.is_dir() && !ft.is_symlink())
+                .unwrap_or(false);
+            if is_dir {
+                subfolders.push(path);
+            } else if path.is_file()
                 && (path
                     .extension()
                     .and_then(image::ImageFormat::from_extension)
@@ -4621,7 +4641,14 @@ impl PhotosApp {
             }
         }
         paths.sort();
+        subfolders.sort_by_key(|child| {
+            child
+                .file_name()
+                .map(|name| name.to_string_lossy().to_lowercase())
+                .unwrap_or_default()
+        });
         self.folder_images = paths;
+        self.browser_subfolders = subfolders;
         Ok(())
     }
 
@@ -4689,6 +4716,8 @@ impl PhotosApp {
         self.browser_grid_scroll = 0;
         self.browser_list_scroll = 0;
         self.browser_filter_open = false;
+        self.browser_subfolders_overflow_open = false;
+        self.browser_subfolders_overflow_scroll = 0;
         if record_history {
             let push = match self.browser_history_idx {
                 Some(idx) => self.browser_history.get(idx) != Some(&dir),
@@ -6603,6 +6632,41 @@ impl PhotosApp {
                 ..Default::default()
             },
         );
+    }
+
+    fn middle_truncate_to_width(&self, text: &str, max_width: f32, size: u16) -> String {
+        if max_width <= 0.0 {
+            return String::new();
+        }
+        if measure_text(text, self.ui_font.as_ref(), size, 1.0).width <= max_width {
+            return text.to_string();
+        }
+        let ellipsis = "...";
+        if measure_text(ellipsis, self.ui_font.as_ref(), size, 1.0).width > max_width {
+            return String::new();
+        }
+        let chars: Vec<char> = text.chars().collect();
+        if chars.len() <= 2 {
+            return ellipsis.to_string();
+        }
+        for keep in (1..chars.len()).rev() {
+            let left_len = (keep + 1) / 2;
+            let right_len = keep / 2;
+            let mut candidate = String::with_capacity(keep + 3);
+            for &c in &chars[..left_len] {
+                candidate.push(c);
+            }
+            candidate.push_str(ellipsis);
+            if right_len > 0 {
+                for &c in &chars[chars.len() - right_len..] {
+                    candidate.push(c);
+                }
+            }
+            if measure_text(&candidate, self.ui_font.as_ref(), size, 1.0).width <= max_width {
+                return candidate;
+            }
+        }
+        ellipsis.to_string()
     }
 
     fn fit_text_to_width(&self, text: &str, max_width: f32, size: u16) -> String {

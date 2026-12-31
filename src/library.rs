@@ -1209,6 +1209,7 @@ impl PhotosApp {
         if is_mouse_button_released(MouseButton::Left) {
             self.browser_grid_scrolling = false;
             self.browser_size_dragging = false;
+            self.browser_subfolders_overflow_scrolling = false;
         }
         let sw = screen_width();
         let sh = screen_height();
@@ -1219,16 +1220,29 @@ impl PhotosApp {
         let toolbar_h = 38.0;
         let footer_h = 38.0;
         let footer_y = sh - footer_h - 8.0;
-        let content_y = toolbar_y + toolbar_h + 6.0;
+        let subbar_want = self.browser_subfolders_open && self.library_selected_dir.is_some();
+        let subbar_anim_t = self.anim_float(
+            Self::anim_key("browser_subfolders_bar", &[]),
+            if subbar_want { 1.0 } else { 0.0 },
+            18.0,
+        );
+        let subbar_full_h = 28.0;
+        let subbar_h = if !subbar_want && subbar_anim_t <= 0.01 {
+            0.0
+        } else {
+            subbar_full_h * subbar_anim_t
+        };
+        let subbar_y = toolbar_y + toolbar_h + if subbar_h > 0.5 { 4.0 } else { 0.0 };
+        let content_y = subbar_y + subbar_h + 6.0;
         let content_h = (footer_y - content_y - 6.0).max(80.0);
         let content_rect = Rect::new(left, content_y, area_w, content_h);
         let m = vec2(mouse_position().0, mouse_position().1);
 
         // Remember if dropdown is blocking clicks behind it
         let prev_blocked = self.ui_blocked;
-        let filter_blocking = self.browser_filter_open;
+        let filter_blocking = self.browser_filter_open || self.browser_subfolders_overflow_open;
 
-        // ── Sub-toolbar: Back / Forward / Parent / Refresh | Path | Filter | Grid / List ──
+        // ── Sub-toolbar: Subfolders toggle | Back / Forward / Parent / Refresh | Path | Filter | Grid / List ──
         let toolbar_rect = Rect::new(left, toolbar_y, area_w, toolbar_h);
         draw_glass_panel(toolbar_rect, 10.0, &self.palette, false);
 
@@ -1246,6 +1260,50 @@ impl PhotosApp {
         let btn_s = 26.0;
         let by = toolbar_y + (toolbar_h - btn_s) * 0.5;
         let mut cx = left + 8.0;
+
+        // Subfolders toggle button (far left, matching PhotoScape X)
+        {
+            let toggle_r = Rect::new(cx, by, btn_s, btn_s);
+            let toggle_hov = !prev_blocked && !filter_blocking && toggle_r.contains(m);
+            if toggle_hov {
+                draw_rounded_rect(toggle_r, 6.0, self.palette.btn_hover);
+            } else if self.browser_subfolders_open {
+                draw_rounded_rect(toggle_r, 6.0, Color::new(1.0, 1.0, 1.0, 0.07));
+            }
+            let tcol = if toggle_hov || self.browser_subfolders_open {
+                self.palette.text_primary
+            } else {
+                self.palette.text_muted
+            };
+            let tcx = toggle_r.x + toggle_r.w * 0.5;
+            let tcy = toggle_r.y + toggle_r.h * 0.5;
+            if self.browser_subfolders_open {
+                draw_line(tcx - 4.5, tcy + 2.0, tcx, tcy - 2.5, 1.7, tcol);
+                draw_line(tcx, tcy - 2.5, tcx + 4.5, tcy + 2.0, 1.7, tcol);
+            } else {
+                draw_line(tcx - 4.5, tcy - 2.0, tcx, tcy + 2.5, 1.7, tcol);
+                draw_line(tcx, tcy + 2.5, tcx + 4.5, tcy - 2.0, 1.7, tcol);
+            }
+            if toggle_hov && is_mouse_button_pressed(MouseButton::Left) {
+                self.browser_subfolders_open = !self.browser_subfolders_open;
+                if !self.browser_subfolders_open {
+                    self.browser_subfolders_overflow_open = false;
+                }
+            }
+            if !filter_blocking {
+                self.draw_icon_tooltip(toggle_r, "Subfolders");
+            }
+            cx += btn_s + 5.0;
+            draw_line(
+                cx,
+                by + 4.0,
+                cx,
+                by + btn_s - 4.0,
+                1.0,
+                self.palette.border,
+            );
+            cx += 6.0;
+        }
 
         let nav_defs = [
             ("←", "Back", can_back, 0u8),
@@ -1457,6 +1515,157 @@ impl PhotosApp {
         );
         if filter_hov && is_mouse_button_pressed(MouseButton::Left) {
             self.browser_filter_open = !self.browser_filter_open;
+            if self.browser_filter_open {
+                self.browser_subfolders_overflow_open = false;
+            }
+        }
+
+        // ── Collapsible Subfolders Strip (PhotoScape X style) ──
+        let mut subfolder_overflow_btn_rect: Option<Rect> = None;
+        let mut subfolder_has_overflow = false;
+        let subbar_rect = Rect::new(left, subbar_y, area_w, subbar_h);
+        if subbar_h > 0.5 {
+            draw_glass_panel(subbar_rect, 8.0, &self.palette, false);
+            if subbar_anim_t > 0.65 {
+                let subfolders = self.browser_subfolders.clone();
+                if subfolders.is_empty() {
+                    self.text(
+                        "No subfolders",
+                        subbar_rect.x + 12.0,
+                        subbar_rect.y + 18.0,
+                        11.5,
+                        self.palette.text_muted,
+                    );
+                } else {
+                    let max_item_text_w = 112.0;
+                    let item_pad_x = 9.0;
+                    let mut items: Vec<(PathBuf, String, String, f32)> =
+                        Vec::with_capacity(subfolders.len());
+                    let mut total_w = 0.0_f32;
+                    for sf in &subfolders {
+                        let raw = sf
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| sf.to_string_lossy().to_string());
+                        let disp = self.middle_truncate_to_width(&raw, max_item_text_w, 12);
+                        let tw = measure_text(&disp, self.ui_font.as_ref(), 12, 1.0).width;
+                        let item_w = tw + item_pad_x * 2.0;
+                        total_w += item_w + 1.0;
+                        items.push((sf.clone(), raw, disp, item_w));
+                    }
+
+                    let avail_full = (subbar_rect.w - 12.0).max(40.0);
+                    let overflow_btn_w = 28.0;
+                    subfolder_has_overflow = total_w > avail_full;
+                    let items_limit_x = if subfolder_has_overflow {
+                        subbar_rect.x + subbar_rect.w - 6.0 - overflow_btn_w - 4.0
+                    } else {
+                        subbar_rect.x + subbar_rect.w - 6.0
+                    };
+
+                    let mut sx = subbar_rect.x + 6.0;
+                    let mut clicked_subfolder: Option<PathBuf> = None;
+                    for (idx, (sf_path, raw_name, disp_name, item_w)) in items.iter().enumerate() {
+                        if sx + item_w > items_limit_x {
+                            subfolder_has_overflow = true;
+                            break;
+                        }
+                        if idx > 0 {
+                            draw_line(
+                                sx,
+                                subbar_rect.y + 6.0,
+                                sx,
+                                subbar_rect.y + subbar_rect.h - 6.0,
+                                1.0,
+                                self.palette.border,
+                            );
+                            sx += 1.0;
+                        }
+                        let item_r = Rect::new(
+                            sx,
+                            subbar_rect.y + 3.0,
+                            *item_w,
+                            subbar_rect.h - 6.0,
+                        );
+                        let hov = !prev_blocked && !filter_blocking && item_r.contains(m);
+                        if hov {
+                            draw_rounded_rect(item_r, 5.0, self.palette.btn_hover);
+                        }
+                        let col = if hov {
+                            self.palette.text_primary
+                        } else {
+                            self.palette.text_muted
+                        };
+                        self.text(
+                            disp_name,
+                            item_r.x + item_pad_x,
+                            subbar_rect.y + 18.0,
+                            12.0,
+                            col,
+                        );
+                        if hov && is_mouse_button_pressed(MouseButton::Left) {
+                            clicked_subfolder = Some(sf_path.clone());
+                        }
+                        if hov && disp_name != raw_name && !filter_blocking {
+                            self.draw_icon_tooltip(item_r, raw_name);
+                        }
+                        sx += *item_w;
+                    }
+
+                    if subfolder_has_overflow {
+                        let ob_r = Rect::new(
+                            subbar_rect.x + subbar_rect.w - 6.0 - overflow_btn_w,
+                            subbar_rect.y + 3.0,
+                            overflow_btn_w,
+                            subbar_rect.h - 6.0,
+                        );
+                        let ob_hov = !prev_blocked && ob_r.contains(m);
+                        if self.browser_subfolders_overflow_open {
+                            draw_rounded_rect(
+                                ob_r,
+                                5.0,
+                                Color::new(
+                                    self.palette.accent.r,
+                                    self.palette.accent.g,
+                                    self.palette.accent.b,
+                                    0.45,
+                                ),
+                            );
+                        } else if ob_hov {
+                            draw_rounded_rect(ob_r, 5.0, self.palette.btn_hover);
+                        }
+                        let dots_w = measure_text("...", self.ui_font.as_ref(), 12, 1.0).width;
+                        self.text(
+                            "...",
+                            ob_r.x + (ob_r.w - dots_w) * 0.5,
+                            subbar_rect.y + 16.5,
+                            12.0,
+                            if ob_hov || self.browser_subfolders_overflow_open {
+                                WHITE
+                            } else {
+                                self.palette.text_muted
+                            },
+                        );
+                        if ob_hov && is_mouse_button_pressed(MouseButton::Left) {
+                            self.browser_subfolders_overflow_open =
+                                !self.browser_subfolders_overflow_open;
+                            if self.browser_subfolders_overflow_open {
+                                self.browser_filter_open = false;
+                            }
+                        }
+                        if !self.browser_subfolders_overflow_open && !filter_blocking {
+                            self.draw_icon_tooltip(ob_r, "All subfolders");
+                        }
+                        subfolder_overflow_btn_rect = Some(ob_r);
+                    } else {
+                        self.browser_subfolders_overflow_open = false;
+                    }
+
+                    if let Some(target) = clicked_subfolder {
+                        self.navigate_browser_to(target, true);
+                    }
+                }
+            }
         }
 
         // ── Main Content Area (Grid or List) ──
@@ -1671,6 +1880,113 @@ impl PhotosApp {
                     || is_key_pressed(KeyCode::Escape))
             {
                 self.browser_filter_open = false;
+            }
+        }
+
+        // ── Floating Subfolders Overflow Popup (drawn last so it overlays grid/list) ──
+        if self.browser_subfolders_overflow_open && subfolder_has_overflow && !self.browser_subfolders.is_empty() {
+            let subfolders = self.browser_subfolders.clone();
+            let total = subfolders.len();
+            let row_h = 24.0;
+            let pop_w = 230.0_f32.min(area_w);
+            let max_pop_h = (footer_y - (subbar_y + subbar_h + 12.0)).clamp(100.0, 420.0);
+            let visible_rows = ((max_pop_h - 12.0) / row_h).floor().max(1.0) as usize;
+            let shown_rows = total.min(visible_rows);
+            let pop_h = shown_rows as f32 * row_h + 12.0;
+            let pop_x = (subbar_rect.x + subbar_rect.w - pop_w).max(left);
+            let pop_y = subbar_y + subbar_h + 4.0;
+            let pop = Rect::new(pop_x, pop_y, pop_w, pop_h);
+
+            draw_rounded_rect(pop, 8.0, Color::from_rgba(24, 26, 32, 248));
+            draw_rounded_rect_lines(pop, 8.0, 1.0, self.palette.border);
+
+            let max_scroll = total.saturating_sub(visible_rows);
+            if !prev_blocked && pop.contains(m) {
+                let wheel = self.scroll_delta();
+                if wheel != 0.0 {
+                    let step = (wheel.abs() * 2.0).ceil() as usize;
+                    if wheel > 0.0 {
+                        self.browser_subfolders_overflow_scroll =
+                            self.browser_subfolders_overflow_scroll.saturating_sub(step);
+                    } else {
+                        self.browser_subfolders_overflow_scroll =
+                            (self.browser_subfolders_overflow_scroll + step).min(max_scroll);
+                    }
+                }
+            }
+            self.browser_subfolders_overflow_scroll =
+                self.browser_subfolders_overflow_scroll.min(max_scroll);
+
+            if let Some((track, thumb, max_s)) = library_scrollbar(
+                pop,
+                total,
+                visible_rows,
+                self.browser_subfolders_overflow_scroll,
+            ) {
+                let hit = Rect::new(track.x - 5.0, track.y, track.w + 10.0, track.h);
+                if !prev_blocked && hit.contains(m) && is_mouse_button_pressed(MouseButton::Left) {
+                    self.browser_subfolders_overflow_scrolling = true;
+                }
+                if self.browser_subfolders_overflow_scrolling && is_mouse_button_down(MouseButton::Left) {
+                    let usable = (track.h - thumb.h).max(1.0);
+                    let frac = ((m.y - track.y - thumb.h * 0.5) / usable).clamp(0.0, 1.0);
+                    self.browser_subfolders_overflow_scroll = (frac * max_s as f32).round() as usize;
+                }
+                draw_rounded_rect(track, 1.5, self.palette.track_bg);
+                draw_rounded_rect(thumb, 1.5, self.palette.accent_bright);
+            } else {
+                self.browser_subfolders_overflow_scrolling = false;
+            }
+
+            let start = self.browser_subfolders_overflow_scroll;
+            let end = (start + shown_rows).min(total);
+            let has_scrollbar = max_scroll > 0;
+            let row_w = pop.w - if has_scrollbar { 16.0 } else { 8.0 };
+            let mut iy = pop.y + 6.0;
+            let mut clicked_overflow_sf: Option<PathBuf> = None;
+            let folder_col = Color::from_rgba(235, 188, 72, 255);
+            for sf in &subfolders[start..end] {
+                let row = Rect::new(pop.x + 4.0, iy, row_w, row_h);
+                let hov = !prev_blocked && !self.browser_subfolders_overflow_scrolling && row.contains(m);
+                if hov {
+                    draw_rounded_rect(row, 5.0, self.palette.btn_hover);
+                }
+                // Classic yellow folder icon
+                let fx = row.x + 8.0;
+                let fy = row.y + 6.0;
+                draw_rounded_rect(Rect::new(fx, fy, 6.0, 3.0), 1.0, folder_col);
+                draw_rounded_rect(Rect::new(fx, fy + 2.0, 13.0, 9.5), 1.5, folder_col);
+
+                let name = sf
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| sf.to_string_lossy().to_string());
+                let lbl = self.fit_text_to_width(&name, row.w - 32.0, 11);
+                self.text(
+                    &lbl,
+                    fx + 18.0,
+                    row.y + 16.0,
+                    11.5,
+                    if hov { WHITE } else { self.palette.text_primary },
+                );
+                if hov && is_mouse_button_pressed(MouseButton::Left) {
+                    clicked_overflow_sf = Some(sf.clone());
+                }
+                iy += row_h;
+            }
+
+            if let Some(target) = clicked_overflow_sf {
+                self.navigate_browser_to(target, true);
+                self.browser_subfolders_overflow_open = false;
+            } else if !prev_blocked
+                && ((is_mouse_button_pressed(MouseButton::Left)
+                    && !pop.contains(m)
+                    && !subfolder_overflow_btn_rect
+                        .map(|r| r.contains(m))
+                        .unwrap_or(false))
+                    || is_key_pressed(KeyCode::Escape))
+            {
+                self.browser_subfolders_overflow_open = false;
             }
         }
     }
