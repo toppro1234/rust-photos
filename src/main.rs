@@ -66,7 +66,7 @@ use ui::{
     draw_glass_panel, draw_info_icon, draw_more_icon, draw_pointy_hex, draw_pointy_hex_lines,
     draw_print_icon, draw_rotate_icon, draw_rounded_rect, draw_rounded_rect_lines,
     draw_save_as_icon, draw_save_icon, draw_share_icon, draw_trash_icon, draw_undo_redo_icon,
-    hsl_to_rgba, is_bright_color, parse_hex_rgb, rgba_to_hsl, AppSettings, ExportFormat,
+    hsl_to_rgba, is_bright_color, parse_hex_rgb, rgba_to_hsl, AiPrecision, AppSettings, ExportFormat,
     GlassMaterial, GlassPalette, GlassTheme, KeyBinding, ShortcutAction, ThemeMode,
     TransitionEffect, UpscaleFilter, UpscaleMode,
 };
@@ -3409,6 +3409,9 @@ fn load_nis_gpu_material() -> Option<Material> {
 impl PhotosApp {
     fn new(initial_path: Option<PathBuf>, ui_font: Option<Font>) -> Self {
         let settings = AppSettings::load();
+        ai_bridge::set_ai_precision_fp32(settings.ai_precision == AiPrecision::Fp32);
+        ai_bridge::set_keep_ai_in_vram(settings.keep_ai_in_vram);
+        ai_bridge::start_cuda_gpu_probe();
         let default_blur = settings.default_blur_radius;
         let accent_hex_init = settings.accent_hex.clone();
         let palette = GlassPalette::from_settings(&settings);
@@ -8894,6 +8897,7 @@ impl PhotosApp {
 
         if is_quit_requested() && !self.quit_handled {
             if !self.has_unsaved_changes() {
+                ai_bridge::stop_ai_daemon();
                 std::process::exit(0);
             }
             self.show_quit_confirm = true;
@@ -8902,6 +8906,7 @@ impl PhotosApp {
         let ctrl_q = !self.show_settings && self.shortcut_pressed(ShortcutAction::QuitApp);
         if ctrl_q {
             if !self.has_unsaved_changes() {
+                ai_bridge::stop_ai_daemon();
                 std::process::exit(0);
             }
             self.show_quit_confirm = true;

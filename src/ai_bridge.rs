@@ -1,15 +1,102 @@
 use crate::editor::{apply_local_effect, LocalEffect};
 use image::{GrayImage, ImageEncoder, RgbaImage};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(1);
 // Cache the resolved Python path so we only probe once per process.
 static PYTHON_PATH: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+static AI_USE_FP32: AtomicBool = AtomicBool::new(false);
+static KEEP_AI_IN_VRAM: AtomicBool = AtomicBool::new(false);
+static CUDA_GPU_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); // 0=checking, 1=no, 2=yes
+static CUDA_PROBE_STARTED: AtomicBool = AtomicBool::new(false);
+static AI_DAEMON: Mutex<Option<AiDaemon>> = Mutex::new(None);
+
+struct AiDaemon {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    fp32: bool,
+}
+
+impl Drop for AiDaemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub fn set_ai_precision_fp32(fp32: bool) {
+    let prev = AI_USE_FP32.swap(fp32, Ordering::Relaxed);
+    if prev != fp32 {
+        stop_ai_daemon();
+    }
+}
+
+pub fn set_keep_ai_in_vram(keep: bool) {
+    KEEP_AI_IN_VRAM.store(keep, Ordering::Relaxed);
+    if !keep {
+        stop_ai_daemon();
+    }
+}
+
+pub fn stop_ai_daemon() {
+    if let Ok(mut guard) = AI_DAEMON.lock() {
+        *guard = None;
+    }
+}
+
+pub fn start_cuda_gpu_probe() {
+    if CUDA_PROBE_STARTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let has_cuda = match python_command() {
+            Ok(py) => {
+                let mut cmd = Command::new(py);
+                cmd.args(["-c", "import torch; print('1' if torch.cuda.is_available() else '0')"])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x08000000);
+                }
+                cmd.output()
+                    .map(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "1")
+                    .unwrap_or(false)
+            }
+            Err(_) => false,
+        };
+        CUDA_GPU_STATE.store(if has_cuda { 2 } else { 1 }, Ordering::Relaxed);
+        if !has_cuda {
+            KEEP_AI_IN_VRAM.store(false, Ordering::Relaxed);
+            stop_ai_daemon();
+        }
+    });
+}
+
+/// Returns `Some(true)` if CUDA GPU is available, `Some(false)` if not, `None` if still probing.
+pub fn cuda_gpu_available() -> Option<bool> {
+    start_cuda_gpu_probe();
+    match CUDA_GPU_STATE.load(Ordering::Relaxed) {
+        2 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
+}
+
+fn ai_precision_env() -> &'static str {
+    if AI_USE_FP32.load(Ordering::Relaxed) {
+        "fp32"
+    } else {
+        "fp16"
+    }
+}
 
 // Embed both Python scripts so the binary is fully self-contained.
 const EMBEDDED_AI_WORKER: &str = include_str!("../ai_worker.py");
@@ -229,9 +316,114 @@ fn resolve_python_command() -> Result<PathBuf, String> {
     )
 }
 
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn run_python_daemon(worker_args: &[&str]) -> Option<Result<String, String>> {
+    let fp32 = AI_USE_FP32.load(Ordering::Relaxed);
+    let python = python_command().ok()?;
+    let script = find_worker_script();
+    let mut guard = AI_DAEMON.lock().ok()?;
+
+    let needs_spawn = match guard.as_mut() {
+        Some(d) => d.fp32 != fp32 || !matches!(d.child.try_wait(), Ok(None)),
+        None => true,
+    };
+    if needs_spawn {
+        *guard = None;
+        let mut cmd = Command::new(python);
+        cmd.arg(&script)
+            .arg("serve")
+            .env("RUST_PHOTOS_AI_PRECISION", ai_precision_env())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let mut child = cmd.spawn().ok()?;
+        let stdin = child.stdin.take()?;
+        let stdout = BufReader::new(child.stdout.take()?);
+        *guard = Some(AiDaemon {
+            child,
+            stdin,
+            stdout,
+            fp32,
+        });
+    }
+
+    let daemon = guard.as_mut()?;
+    let mut payload = String::from("{\"args\":[");
+    for (i, arg) in worker_args.iter().enumerate() {
+        if i > 0 {
+            payload.push(',');
+        }
+        payload.push_str(&json_escape(arg));
+    }
+    payload.push_str("]}\n");
+
+    if daemon.stdin.write_all(payload.as_bytes()).is_err() || daemon.stdin.flush().is_err() {
+        *guard = None;
+        return None;
+    }
+
+    let mut line = String::new();
+    match daemon.stdout.read_line(&mut line) {
+        Ok(0) | Err(_) => {
+            *guard = None;
+            return None;
+        }
+        Ok(_) => {}
+    }
+
+    let trimmed = line.trim();
+    if trimmed.contains("\"ok\":true") || trimmed.contains("\"ok\": true") {
+        Some(Ok(String::new()))
+    } else {
+        let msg = trimmed
+            .split("\"error\":\"")
+            .nth(1)
+            .and_then(|rest| rest.strip_suffix("\"}"))
+            .unwrap_or("AI daemon execution failed")
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\");
+        Some(Err(format!("AI worker failed: {}", msg)))
+    }
+}
+
 fn run_python(args: &[&str]) -> Result<String, String> {
+    if KEEP_AI_IN_VRAM.load(Ordering::Relaxed)
+        && args.len() >= 2
+        && args[0].ends_with("ai_worker.py")
+    {
+        if let Some(res) = run_python_daemon(&args[1..]) {
+            return res;
+        }
+    }
     let mut cmd = Command::new(python_command()?);
-    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(args)
+        .env("RUST_PHOTOS_AI_PRECISION", ai_precision_env())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -814,6 +1006,7 @@ pub fn spawn_batch_bg(
             .arg(format!("{:.1}", blur_radius))
             .arg(&manifest)
             .arg(&out_dir)
+            .env("RUST_PHOTOS_AI_PRECISION", ai_precision_env())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         #[cfg(target_os = "windows")]

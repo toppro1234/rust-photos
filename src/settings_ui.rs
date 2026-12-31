@@ -97,10 +97,19 @@ impl PhotosApp {
         let format_area_width = (pw - 24.0).max(0.0);
         let format_columns = format_button_columns(format_area_width);
         let format_rows = (6 + format_columns - 1) / format_columns;
+        let perf_upscale_h = if !self.settings.realtime_upscale_enabled {
+            126.0
+        } else {
+            match self.settings.realtime_upscale_mode {
+                UpscaleMode::Standard => 462.0,
+                UpscaleMode::Fsr1 => 306.0,
+                UpscaleMode::Nis => 222.0,
+            }
+        };
         let content_height = match self.settings_tab {
             SettingsTab::Appearance => 820.0,
             SettingsTab::Editing => 310.0 + (format_rows - 1) as f32 * 30.0,
-            SettingsTab::Performance => 460.0,
+            SettingsTab::Performance => perf_upscale_h + 12.0 + 196.0,
             SettingsTab::Slideshow => 334.0,
             SettingsTab::Shortcuts => content_viewport.h,
         };
@@ -897,6 +906,108 @@ impl PhotosApp {
                     }
                 }
             }
+
+            let ai_y = y + card_h + 12.0;
+            draw_glass_panel(Rect::new(px, ai_y, pw, 196.0), card_r, &self.palette, true);
+            self.text(
+                "AI Inference & VRAM",
+                px + 12.0,
+                ai_y + 24.0,
+                14.0,
+                self.palette.text_primary,
+            );
+            self.text(
+                "Choose floating-point precision for CUDA AI models (BiRefNet, SAM, LaMa).",
+                px + 12.0,
+                ai_y + 46.0,
+                12.0,
+                self.palette.text_muted,
+            );
+            let active_prec = match self.settings.ai_precision {
+                AiPrecision::Fp16 => 0,
+                AiPrecision::Fp32 => 1,
+            };
+            if let Some(next_prec) = self.segmented_bar(
+                Rect::new(px + 12.0, ai_y + 62.0, pw - 24.0, 30.0),
+                &["FP16 (Fast)", "FP32 (Full Precision)"],
+                active_prec,
+            ) {
+                let selected = AiPrecision::ALL[next_prec];
+                if selected != self.settings.ai_precision {
+                    self.settings.ai_precision = selected;
+                    ai_bridge::set_ai_precision_fp32(selected == AiPrecision::Fp32);
+                    changed = true;
+                }
+            }
+            self.text(
+                "FP16 uses half VRAM and runs faster on GPU; FP32 maximizes accuracy (CPU always uses FP32).",
+                px + 12.0,
+                ai_y + 110.0,
+                11.0,
+                self.palette.text_muted,
+            );
+            let gpu_state = ai_bridge::cuda_gpu_available();
+            let vram_btn_rect = Rect::new(px + 12.0, ai_y + 124.0, pw - 24.0, 30.0);
+            if gpu_state == Some(true) {
+                if self.button(
+                    vram_btn_rect,
+                    if self.settings.keep_ai_in_vram {
+                        "Keep AI in VRAM: On"
+                    } else {
+                        "Keep AI in VRAM: Off"
+                    },
+                    self.settings.keep_ai_in_vram,
+                    false,
+                ) {
+                    self.settings.keep_ai_in_vram = !self.settings.keep_ai_in_vram;
+                    ai_bridge::set_keep_ai_in_vram(self.settings.keep_ai_in_vram);
+                    changed = true;
+                }
+            } else {
+                let r = (self.settings.corner_radius * 0.78)
+                    .clamp(6.0, 12.0)
+                    .min(vram_btn_rect.h * 0.5);
+                let dim_bg = Color::new(
+                    self.palette.btn_bg.r,
+                    self.palette.btn_bg.g,
+                    self.palette.btn_bg.b,
+                    self.palette.btn_bg.a * 0.45,
+                );
+                let dim_border = Color::new(
+                    self.palette.border.r,
+                    self.palette.border.g,
+                    self.palette.border.b,
+                    self.palette.border.a * 0.45,
+                );
+                let dim_text = Color::new(
+                    self.palette.text_muted.r,
+                    self.palette.text_muted.g,
+                    self.palette.text_muted.b,
+                    0.45,
+                );
+                draw_rounded_rect(vram_btn_rect, r, dim_bg);
+                draw_rounded_rect_lines(vram_btn_rect, r, 1.0, dim_border);
+                let label = if gpu_state.is_none() {
+                    "Keep AI in VRAM (Checking GPU...)"
+                } else {
+                    "Keep AI in VRAM: Off (No Discrete GPU)"
+                };
+                let tw = measure_text(label, self.ui_font.as_ref(), 13, 1.0).width;
+                self.text(
+                    label,
+                    vram_btn_rect.x + (vram_btn_rect.w - tw) * 0.5,
+                    vram_btn_rect.y + vram_btn_rect.h * 0.64,
+                    13.0,
+                    dim_text,
+                );
+            }
+            self.text(
+                "Keeps AI models loaded in memory between edits for instant reuse; turn off to free VRAM.",
+                px + 12.0,
+                ai_y + 172.0,
+                11.0,
+                self.palette.text_muted,
+            );
         }
 
         if self.settings_tab == SettingsTab::Slideshow {
@@ -1375,6 +1486,7 @@ impl PhotosApp {
                 self.mode = EditorMode::Batch;
                 self.start_batch_export();
             } else if self.save_photo() {
+                ai_bridge::stop_ai_daemon();
                 std::process::exit(0);
             }
         }
@@ -1384,6 +1496,7 @@ impl PhotosApp {
             false,
             false,
         ) {
+            ai_bridge::stop_ai_daemon();
             std::process::exit(0);
         }
         if self.button(

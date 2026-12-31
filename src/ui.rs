@@ -319,6 +319,30 @@ impl UpscaleFilter {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AiPrecision {
+    Fp16,
+    Fp32,
+}
+
+impl AiPrecision {
+    pub const ALL: [Self; 2] = [Self::Fp16, Self::Fp32];
+
+    pub fn config_value(self) -> &'static str {
+        match self {
+            Self::Fp16 => "fp16",
+            Self::Fp32 => "fp32",
+        }
+    }
+
+    pub fn from_config(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "fp32" => Self::Fp32,
+            _ => Self::Fp16,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TransitionEffect {
     None,
     Slide,
@@ -840,6 +864,8 @@ pub struct AppSettings {
     pub fsr_anti_ringing: f32,
     pub nis_sharpness: f32,
     pub scroll_sensitivity: f32,
+    pub ai_precision: AiPrecision,
+    pub keep_ai_in_vram: bool,
     shortcuts: HashMap<ShortcutAction, KeyBinding>,
 }
 
@@ -877,6 +903,8 @@ impl Default for AppSettings {
             fsr_anti_ringing: 0.5,
             nis_sharpness: 0.5,
             scroll_sensitivity: 1.0,
+            ai_precision: AiPrecision::Fp16,
+            keep_ai_in_vram: false,
             shortcuts: ShortcutAction::ALL
                 .into_iter()
                 .map(|action| (action, action.default_binding()))
@@ -1031,6 +1059,10 @@ impl AppSettings {
                         s.scroll_sensitivity = val.clamp(0.1, 5.0);
                     }
                 }
+                "ai_precision" => {
+                    s.ai_precision = AiPrecision::from_config(v);
+                }
+                "keep_ai_in_vram" => s.keep_ai_in_vram = v.trim() == "true",
                 _ if k.trim().starts_with("shortcut_") => {
                     let config_key = k.trim().trim_start_matches("shortcut_");
                     if let Some(action) = ShortcutAction::ALL
@@ -1076,7 +1108,7 @@ impl AppSettings {
 
     pub fn save(&self) {
         let mut data = format!(
-            "theme_mode={}\ntheme={}\nglass_material={}\nreduce_transparency={}\naccent_hex={}\nglass_opacity={:.2}\ncorner_radius={:.1}\nshow_checkerboard={}\nshow_toasts={}\nshow_hints={}\ndefault_format={}\ndefault_jpeg_quality={}\ndefault_brush_size={:.1}\ndefault_blur_radius={:.1}\nundo_limit={}\nslideshow_interval_seconds={:.1}\nslideshow_transition_effect={}\nslideshow_transition_seconds={:.2}\nslideshow_loop={}\nslideshow_fullscreen={}\nrealtime_upscale_enabled={}\nrealtime_upscale_mode={}\nrealtime_upscale_factor={:.1}\nrealtime_upscale_filter={}\nrealtime_upscale_sharpen={}\nrealtime_upscale_sharpen_amount={:.2}\nfsr_easu_enabled={}\nfsr_rcas_sharpness={:.2}\nfsr_anti_ringing={:.2}\nnis_sharpness={:.2}\nscroll_sensitivity={:.2}\n",
+            "theme_mode={}\ntheme={}\nglass_material={}\nreduce_transparency={}\naccent_hex={}\nglass_opacity={:.2}\ncorner_radius={:.1}\nshow_checkerboard={}\nshow_toasts={}\nshow_hints={}\ndefault_format={}\ndefault_jpeg_quality={}\ndefault_brush_size={:.1}\ndefault_blur_radius={:.1}\nundo_limit={}\nslideshow_interval_seconds={:.1}\nslideshow_transition_effect={}\nslideshow_transition_seconds={:.2}\nslideshow_loop={}\nslideshow_fullscreen={}\nrealtime_upscale_enabled={}\nrealtime_upscale_mode={}\nrealtime_upscale_factor={:.1}\nrealtime_upscale_filter={}\nrealtime_upscale_sharpen={}\nrealtime_upscale_sharpen_amount={:.2}\nfsr_easu_enabled={}\nfsr_rcas_sharpness={:.2}\nfsr_anti_ringing={:.2}\nnis_sharpness={:.2}\nscroll_sensitivity={:.2}\nai_precision={}\nkeep_ai_in_vram={}\n",
             self.theme_mode.label(),
             self.theme.label(),
             self.glass_material.config_value(),
@@ -1108,6 +1140,8 @@ impl AppSettings {
             self.fsr_anti_ringing,
             self.nis_sharpness,
             self.scroll_sensitivity,
+            self.ai_precision.config_value(),
+            self.keep_ai_in_vram,
         );
         for action in ShortcutAction::ALL {
             data.push_str(&format!(

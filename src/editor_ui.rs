@@ -2800,9 +2800,144 @@ impl PhotosApp {
                     false,
                 ) {
                     self.adj = Adjustments::default();
+                    self.single_dirty = true;
                     self.refresh_preview_texture();
                 }
-                y += 36.0;
+                y += 38.0;
+
+                self.text(
+                    "Presets",
+                    px,
+                    y + 12.0,
+                    12.5,
+                    self.palette.text_muted,
+                );
+                y += 22.0;
+                let preset_names = [
+                    "Vivid",
+                    "Warm Sunset",
+                    "Cool Breeze",
+                    "Cinematic",
+                    "Vintage Film",
+                    "Golden Hour",
+                    "Soft Pastel",
+                    "Moody Dark",
+                    "Crisp HDR",
+                    "Noir B&W",
+                ];
+                let preset_w = (pw - 6.0) * 0.5;
+                for (i, &label) in preset_names.iter().enumerate() {
+                    let col = (i % 2) as f32;
+                    let row = (i / 2) as f32;
+                    let r = Rect::new(
+                        px + col * (preset_w + 6.0),
+                        y + row * 32.0,
+                        preset_w,
+                        26.0,
+                    );
+                    if self.button(r, label, false, false) {
+                        let mut p = Adjustments::default();
+                        match i {
+                            0 => {
+                                // Vivid
+                                p.contrast = 0.22;
+                                p.saturation = 0.34;
+                                p.highlights = -0.12;
+                                p.shadows = 0.16;
+                                p.sharpen = 0.16;
+                            }
+                            1 => {
+                                // Warm Sunset
+                                p.exposure = 0.06;
+                                p.contrast = 0.12;
+                                p.highlights = -0.14;
+                                p.shadows = 0.12;
+                                p.saturation = 0.18;
+                                p.warmth = 0.34;
+                                p.tint = 0.08;
+                            }
+                            2 => {
+                                // Cool Breeze
+                                p.contrast = 0.10;
+                                p.highlights = 0.08;
+                                p.saturation = -0.06;
+                                p.warmth = -0.30;
+                                p.tint = -0.06;
+                            }
+                            3 => {
+                                // Cinematic
+                                p.contrast = 0.24;
+                                p.highlights = -0.18;
+                                p.shadows = -0.10;
+                                p.saturation = -0.14;
+                                p.warmth = -0.08;
+                                p.vignette = 0.28;
+                                p.advanced.curve_shadows = -0.12;
+                                p.advanced.dehaze = 0.10;
+                            }
+                            4 => {
+                                // Vintage Film
+                                p.contrast = -0.08;
+                                p.shadows = 0.16;
+                                p.saturation = -0.24;
+                                p.warmth = 0.20;
+                                p.vignette = 0.24;
+                                p.grain = 0.22;
+                                p.advanced.curve_shadows = 0.14;
+                            }
+                            5 => {
+                                // Golden Hour
+                                p.exposure = 0.08;
+                                p.contrast = 0.10;
+                                p.highlights = -0.12;
+                                p.shadows = 0.16;
+                                p.saturation = 0.22;
+                                p.warmth = 0.40;
+                                p.vignette = 0.14;
+                            }
+                            6 => {
+                                // Soft Pastel
+                                p.brightness = 0.10;
+                                p.contrast = -0.18;
+                                p.highlights = -0.12;
+                                p.shadows = 0.24;
+                                p.saturation = -0.16;
+                                p.blur = 0.06;
+                            }
+                            7 => {
+                                // Moody Dark
+                                p.exposure = -0.20;
+                                p.contrast = 0.26;
+                                p.shadows = -0.14;
+                                p.saturation = -0.24;
+                                p.vignette = 0.36;
+                                p.advanced.dehaze = 0.14;
+                            }
+                            8 => {
+                                // Crisp HDR
+                                p.contrast = 0.18;
+                                p.highlights = -0.24;
+                                p.shadows = 0.28;
+                                p.saturation = 0.12;
+                                p.sharpen = 0.32;
+                                p.advanced.dehaze = 0.18;
+                            }
+                            _ => {
+                                // Noir B&W
+                                p.contrast = 0.32;
+                                p.highlights = 0.10;
+                                p.shadows = -0.12;
+                                p.vignette = 0.26;
+                                p.grain = 0.14;
+                                p.advanced.black_and_white = true;
+                            }
+                        }
+                        self.adj = p;
+                        self.single_dirty = true;
+                        self.refresh_preview_texture();
+                    }
+                }
+                y += ((preset_names.len() + 1) / 2) as f32 * 32.0 + 6.0;
             }
             SideTab::Effects => {
                 self.text(

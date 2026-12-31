@@ -39,25 +39,36 @@ from scipy.ndimage import (
 )
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+_FORCE_FP32 = os.environ.get("RUST_PHOTOS_AI_PRECISION", "fp16").strip().lower() == "fp32"
 MODELS_DIR = _MODELS_DIR
 LAMA_PATH = os.path.join(MODELS_DIR, "big-lama.pt")
 EDGESAM_PATH = os.path.join(MODELS_DIR, "edge_sam_3x.pth")
 MOBILESAM_PATH = os.path.join(MODELS_DIR, "mobile_sam.pt")
 
+_BIREFNET_CACHE = None
+_EDGESAM_CACHE = None
+_LAMA_CACHE = None
+_MOBILESAM_CACHE = None
+
 
 def load_birefnet():
-    """Load BiRefNet once onto DEVICE (FP16 on CUDA)."""
+    """Load BiRefNet once onto DEVICE (FP16 on CUDA unless FP32 is selected)."""
+    global _BIREFNET_CACHE
+    if _BIREFNET_CACHE is not None:
+        return _BIREFNET_CACHE
+
     from transformers import AutoModelForImageSegmentation
 
     model = AutoModelForImageSegmentation.from_pretrained(
         "ZhengPeng7/BiRefNet", trust_remote_code=True, local_files_only=True
     )
-    use_fp16 = DEVICE.type == "cuda"
+    use_fp16 = (DEVICE.type == "cuda") and (not _FORCE_FP32)
     model = model.to(DEVICE)
     if use_fp16:
         model = model.half()
     model.eval()
-    return model, use_fp16
+    _BIREFNET_CACHE = (model, use_fp16)
+    return _BIREFNET_CACHE
 
 
 def _birefnet_transform():
@@ -353,7 +364,10 @@ def cmd_select_mask(img_path: str, brush_mask_path: str, out_mask_path: str):
 
     labels = np.ones((len(pts),), dtype=np.int32)
 
-    sam = sam_model_registry["edge_sam"](checkpoint=EDGESAM_PATH).to(DEVICE).eval()
+    global _EDGESAM_CACHE
+    if _EDGESAM_CACHE is None:
+        _EDGESAM_CACHE = sam_model_registry["edge_sam"](checkpoint=EDGESAM_PATH).to(DEVICE).eval()
+    sam = _EDGESAM_CACHE
     predictor = SamPredictor(sam)
     with torch.inference_mode():
         predictor.set_image(img_rgb)
@@ -421,7 +435,10 @@ def cmd_erase(img_path: str, mask_path: str, out_path: str):
         t_img = F.pad(t_img, (0, pad_w, 0, pad_h), mode="reflect")
         t_mask = F.pad(t_mask, (0, pad_w, 0, pad_h), mode="constant", value=0.0)
 
-    lama = torch.jit.load(LAMA_PATH, map_location=DEVICE).eval()
+    global _LAMA_CACHE
+    if _LAMA_CACHE is None:
+        _LAMA_CACHE = torch.jit.load(LAMA_PATH, map_location=DEVICE).eval()
+    lama = _LAMA_CACHE
     with torch.inference_mode():
         res = lama(t_img, t_mask)
     res = res[0, :, :h, :w].clamp(0.0, 1.0).cpu().numpy().transpose(1, 2, 0)
@@ -478,10 +495,14 @@ def cmd_mobilesam_detect(img_path: str, brush_mask_path: str, out_mask_path: str
         return
     
     # Load MobileSAM
-    print(f"Loading MobileSAM from {MOBILESAM_PATH}...", file=sys.stderr, flush=True)
-    sam = sam_model_registry["vit_t"](checkpoint=MOBILESAM_PATH)
-    sam.to(device=DEVICE)
-    sam.eval()
+    global _MOBILESAM_CACHE
+    if _MOBILESAM_CACHE is None:
+        print(f"Loading MobileSAM from {MOBILESAM_PATH}...", file=sys.stderr, flush=True)
+        sam = sam_model_registry["vit_t"](checkpoint=MOBILESAM_PATH)
+        sam.to(device=DEVICE)
+        sam.eval()
+        _MOBILESAM_CACHE = sam
+    sam = _MOBILESAM_CACHE
     predictor = SamPredictor(sam)
     predictor.set_image(img_np)
     
@@ -542,43 +563,69 @@ def cmd_smart_erase(img_path: str, brush_mask_path: str, out_path: str):
             pass
 
 
-if __name__ == "__main__":
-    cmd = sys.argv[1]
+def dispatch_command(argv):
+    cmd = argv[0]
     if cmd == "remove-bg":
-        cmd_remove_bg(sys.argv[2], sys.argv[3])
+        cmd_remove_bg(argv[1], argv[2])
     elif cmd == "blur-bg":
-        cmd_blur_bg(sys.argv[2], sys.argv[3], float(sys.argv[4]))
+        cmd_blur_bg(argv[1], argv[2], float(argv[3]))
     elif cmd == "replace-bg":
-        cmd_replace_bg(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6]))
+        cmd_replace_bg(argv[1], argv[2], int(argv[3]), int(argv[4]), int(argv[5]))
     elif cmd == "background-effect":
         cmd_background_effect(
-            sys.argv[2],
-            sys.argv[3],
-            sys.argv[4],
-            sys.argv[5],
-            float(sys.argv[6]),
-            int(sys.argv[7]),
-            int(sys.argv[8]),
-            int(sys.argv[9]),
+            argv[1],
+            argv[2],
+            argv[3],
+            argv[4],
+            float(argv[5]),
+            int(argv[6]),
+            int(argv[7]),
+            int(argv[8]),
         )
     elif cmd == "apply-background-mask":
         cmd_apply_background_mask(
-            sys.argv[2],
-            sys.argv[3],
-            sys.argv[4],
-            sys.argv[5],
-            float(sys.argv[6]),
-            int(sys.argv[7]),
-            int(sys.argv[8]),
-            int(sys.argv[9]),
+            argv[1],
+            argv[2],
+            argv[3],
+            argv[4],
+            float(argv[5]),
+            int(argv[6]),
+            int(argv[7]),
+            int(argv[8]),
         )
     elif cmd == "select-mask":
-        cmd_select_mask(sys.argv[2], sys.argv[3], sys.argv[4])
+        cmd_select_mask(argv[1], argv[2], argv[3])
     elif cmd == "mobilesam-detect":
-        cmd_mobilesam_detect(sys.argv[2], sys.argv[3], sys.argv[4])
+        cmd_mobilesam_detect(argv[1], argv[2], argv[3])
     elif cmd == "erase":
-        cmd_erase(sys.argv[2], sys.argv[3], sys.argv[4])
+        cmd_erase(argv[1], argv[2], argv[3])
     elif cmd == "smart-erase":
-        cmd_smart_erase(sys.argv[2], sys.argv[3], sys.argv[4])
+        cmd_smart_erase(argv[1], argv[2], argv[3])
     elif cmd == "batch-bg":
-        cmd_batch_bg(sys.argv[2], float(sys.argv[3]), sys.argv[4], sys.argv[5])
+        cmd_batch_bg(argv[1], float(argv[2]), argv[3], argv[4])
+
+
+def cmd_serve():
+    import json
+
+    proto_out = sys.stdout
+    sys.stdout = sys.stderr
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+            args = req.get("args", [])
+            dispatch_command(args)
+            proto_out.write('{"ok":true}\n')
+        except Exception as err:
+            proto_out.write(json.dumps({"ok": False, "error": str(err)}) + "\n")
+        proto_out.flush()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "serve":
+        cmd_serve()
+    else:
+        dispatch_command(sys.argv[1:])
