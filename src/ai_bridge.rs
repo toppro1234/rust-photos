@@ -101,6 +101,31 @@ pub fn spawn_load_image(path: PathBuf) -> Receiver<AiResult> {
     rx
 }
 
+pub fn spawn_load_image_from_bytes(bytes: Vec<u8>, path: PathBuf) -> Receiver<AiResult> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let res = decode_image_bytes(&bytes, &path)
+            .or_else(|| load_any_image(&path).ok())
+            .ok_or_else(|| "Failed to decode prefetched image".to_string())
+            .map(|img| (img, path));
+        let _ = tx.send(AiResult::LoadedImage(res));
+    });
+    rx
+}
+
+fn decode_image_bytes(bytes: &[u8], path: &std::path::Path) -> Option<RgbaImage> {
+    if is_raw_path(path) {
+        return None;
+    }
+    let fmt = path
+        .extension()
+        .and_then(image::ImageFormat::from_extension);
+    let decoded = fmt
+        .and_then(|f| image::load_from_memory_with_format(bytes, f).ok())
+        .or_else(|| image::load_from_memory(bytes).ok());
+    decoded.map(|im| im.to_rgba8())
+}
+
 fn runtime_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -349,14 +374,8 @@ pub fn load_any_image(path: &std::path::Path) -> Result<RgbaImage, String> {
     }
     // Read the entire file in one shot to minimize round-trips on network/SMB/HDD paths
     if let Ok(bytes) = std::fs::read(path) {
-        let fmt = path
-            .extension()
-            .and_then(image::ImageFormat::from_extension);
-        let decoded = fmt
-            .and_then(|f| image::load_from_memory_with_format(&bytes, f).ok())
-            .or_else(|| image::load_from_memory(&bytes).ok());
-        if let Some(im) = decoded {
-            return Ok(im.to_rgba8());
+        if let Some(im) = decode_image_bytes(&bytes, path) {
+            return Ok(im);
         }
     }
     if let Ok(im) = image::open(path) {

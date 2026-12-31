@@ -24,8 +24,9 @@ mod widgets;
 use ai_bridge::{
     ai_env_ready, ensure_worker_scripts, load_any_image, read_exif_summary, run_img_op_sync,
     save_any_image, save_any_image_with_quality, spawn_background_effect,
-    spawn_background_mask_edit, spawn_batch_bg, spawn_erase, spawn_load_image, spawn_local_effect,
-    spawn_mobilesam_detect, AiResult, BackgroundEffect, BatchAiEvent,
+    spawn_background_mask_edit, spawn_batch_bg, spawn_erase, spawn_load_image,
+    spawn_load_image_from_bytes, spawn_local_effect, spawn_mobilesam_detect, AiResult,
+    BackgroundEffect, BatchAiEvent,
 };
 use collage::{
     cell_polygon_px_transformed, compose_collage, point_in_polygon, template_by_index,
@@ -2517,7 +2518,7 @@ struct ViewerPhotoSnapshot {
 
 struct EditorPhotoSnapshot {
     path: Option<PathBuf>,
-    original_img: RgbaImage,
+    original_img: Option<RgbaImage>,
     base_img: RgbaImage,
     preview_img: RgbaImage,
     folder_images: Vec<PathBuf>,
@@ -2684,7 +2685,7 @@ struct PhotosApp {
     photo_load_target: Option<EditorMode>,
     edit_has_image: bool,
     folder_images: Vec<PathBuf>,
-    original_img: RgbaImage,
+    original_img: Option<RgbaImage>,
     base_img: RgbaImage,
     preview_img: RgbaImage,
     display_tex: Texture2D,
@@ -2760,8 +2761,8 @@ struct PhotosApp {
     exif_rx: Option<Receiver<(Option<u64>, Vec<(String, String)>)>>,
     current_file_size: Option<u64>,
     folder_scan_rx: Option<Receiver<(PathBuf, Result<Vec<PathBuf>, String>)>>,
-    prefetch_cache: HashMap<PathBuf, RgbaImage>,
-    prefetch_rx: Option<Receiver<(PathBuf, RgbaImage)>>,
+    prefetch_cache: HashMap<PathBuf, Vec<u8>>,
+    prefetch_rx: Option<Receiver<(PathBuf, Vec<u8>)>>,
     show_filmstrip: bool,
     canvas_grid_mode: u8,
     grid_menu_open: bool,
@@ -3334,7 +3335,7 @@ impl PhotosApp {
             photo_load_target: None,
             edit_has_image: false,
             folder_images: Vec::new(),
-            original_img: img.clone(),
+            original_img: None,
             base_img: img,
             preview_img: preview,
             display_tex,
@@ -3726,12 +3727,11 @@ impl PhotosApp {
     fn begin_load_photo(&mut self, path: PathBuf) {
         self.paste_rx = None;
         self.spawn_index_folder_paths(&path);
-        // Instant display if the photo was prefetched in the background
-        if let Some(cached) = self.prefetch_cache.remove(&path) {
+        // Instant decode from memory if compressed file bytes were prefetched (avoids network/disk I/O)
+        if let Some(cached_bytes) = self.prefetch_cache.remove(&path) {
             self.photo_load_target = Some(self.mode);
-            self.ai_rx = None;
-            self.ai_busy_msg = None;
-            self.finish_load_photo(cached, path);
+            self.ai_rx = Some(spawn_load_image_from_bytes(cached_bytes, path));
+            self.ai_busy_msg = Some("Opening photo...".into());
             return;
         }
         self.photo_load_target = Some(self.mode);
@@ -3748,13 +3748,19 @@ impl PhotosApp {
     }
 
     fn finish_loaded_image(&mut self, rgba: RgbaImage, path: Option<PathBuf>) {
-        let preview = make_proxy(&rgba, 2000);
-        self.finish_prepared_image(rgba.clone(), rgba, preview, path);
+        // Lazy preview_img: Viewer draws from base_img directly, only build proxy in Edit mode
+        let preview = if self.mode == EditorMode::Single {
+            make_proxy(&rgba, 2000)
+        } else {
+            RgbaImage::new(1, 1)
+        };
+        // Lazy original_img: avoid cloning a duplicate full-res buffer until first edit
+        self.finish_prepared_image(None, rgba, preview, path);
     }
 
     fn finish_prepared_image(
         &mut self,
-        original_img: RgbaImage,
+        original_img: Option<RgbaImage>,
         base_img: RgbaImage,
         preview_img: RgbaImage,
         path: Option<PathBuf>,
@@ -3772,7 +3778,15 @@ impl PhotosApp {
         // Invalidate upscale cache when loading new image
         self.mark_preview_source_changed();
 
-        self.orig_tex = rgba_to_tex(&self.apply_realtime_upscale(&self.base_img));
+        // Release old cached textures first so peak VRAM/driver RAM doesn't double during upload
+        self.upscale_cache_tex = None;
+        self.orig_tex = Texture2D::empty();
+        // Only allocate/upload full-res orig_tex in Edit mode (Compare is Edit-only)
+        self.orig_tex = if self.mode == EditorMode::Single {
+            rgba_to_tex(&self.apply_realtime_upscale(&self.base_img))
+        } else {
+            Texture2D::empty()
+        };
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.clipboard_overlays.clear();
@@ -3829,11 +3843,10 @@ impl PhotosApp {
     }
 
     fn keep_loaded_photo_in_viewer(&mut self, rgba: RgbaImage, path: PathBuf) {
-        let preview = make_proxy(&rgba, 2000);
         self.viewer_photo_snapshot = Some(ViewerPhotoSnapshot {
             path: Some(path),
             image: rgba,
-            preview,
+            preview: RgbaImage::new(1, 1),
             folder_images: self.folder_images.clone(),
         });
     }
@@ -3841,7 +3854,7 @@ impl PhotosApp {
     fn take_editor_photo_snapshot(&mut self) -> EditorPhotoSnapshot {
         EditorPhotoSnapshot {
             path: self.current_path.take(),
-            original_img: std::mem::replace(&mut self.original_img, RgbaImage::new(1, 1)),
+            original_img: self.original_img.take(),
             base_img: std::mem::replace(&mut self.base_img, RgbaImage::new(1, 1)),
             preview_img: std::mem::replace(&mut self.preview_img, RgbaImage::new(1, 1)),
             folder_images: self.folder_images.clone(),
@@ -3885,7 +3898,7 @@ impl PhotosApp {
     fn clear_editor_document(&mut self) {
         self.editor_photo_snapshot = None;
         let empty = RgbaImage::new(1, 1);
-        self.finish_prepared_image(empty.clone(), empty.clone(), empty, None);
+        self.finish_prepared_image(None, empty.clone(), empty, None);
         self.edit_has_image = false;
         self.single_dirty = false;
     }
@@ -3901,13 +3914,16 @@ impl PhotosApp {
         self.mode = EditorMode::Single;
         self.side_tab = SideTab::Adjust;
         self.sidebar_scroll = 0.0;
+        if self.preview_img.width() <= 1 && self.base_img.width() > 1 {
+            self.preview_img = make_proxy(&self.base_img, 2000);
+        }
         self.reset_loaded_photo_state(self.current_path.clone());
     }
 
     fn restore_viewer_photo(&mut self) {
         if let Some(photo) = self.viewer_photo_snapshot.take() {
             self.folder_images = photo.folder_images;
-            self.finish_prepared_image(photo.image.clone(), photo.image, photo.preview, photo.path);
+            self.finish_prepared_image(None, photo.image, photo.preview, photo.path);
         }
     }
 
@@ -4116,6 +4132,8 @@ impl PhotosApp {
 
         let previous_mode = self.mode;
         if previous_mode == EditorMode::Viewer && mode != EditorMode::Viewer {
+            self.prefetch_cache.clear();
+            self.prefetch_rx = None;
             self.viewer_photo_snapshot = Some(self.snapshot_viewer_photo());
         } else if previous_mode == EditorMode::Single && self.edit_has_image {
             self.editor_photo_snapshot = Some(self.take_editor_photo_snapshot());
@@ -4136,7 +4154,12 @@ impl PhotosApp {
         self.sidebar_scroll = 0.0;
         match mode {
             EditorMode::Viewer | EditorMode::Single => {
-                self.orig_tex = rgba_to_tex(&self.apply_realtime_upscale(&self.base_img));
+                self.upscale_cache_tex = None;
+                self.orig_tex = if mode == EditorMode::Single {
+                    rgba_to_tex(&self.apply_realtime_upscale(&self.base_img))
+                } else {
+                    Texture2D::empty()
+                };
                 self.refresh_preview_texture();
                 self.fit_to_screen();
             }
@@ -4307,10 +4330,20 @@ impl PhotosApp {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.prefetch_rx = Some(rx);
+        const MAX_PREFETCH_FILE_BYTES: u64 = 32 * 1024 * 1024;
         std::thread::spawn(move || {
             for p in targets {
-                if let Ok(img) = load_any_image(&p) {
-                    if tx.send((p, img)).is_err() {
+                if ai_bridge::is_raw_path(&p) {
+                    continue;
+                }
+                let ok_size = std::fs::metadata(&p)
+                    .map(|m| m.len() <= MAX_PREFETCH_FILE_BYTES)
+                    .unwrap_or(false);
+                if !ok_size {
+                    continue;
+                }
+                if let Ok(bytes) = std::fs::read(&p) {
+                    if tx.send((p, bytes)).is_err() {
                         break;
                     }
                 }
@@ -4597,15 +4630,15 @@ impl PhotosApp {
         RgbaImage::from_raw(img.width(), img.height(), out).unwrap_or_else(|| img.clone())
     }
 
-    fn apply_realtime_upscale(&self, img: &RgbaImage) -> RgbaImage {
+    fn apply_realtime_upscale<'a>(&self, img: &'a RgbaImage) -> Cow<'a, RgbaImage> {
         if self.mode != EditorMode::Viewer || !self.settings.realtime_upscale_enabled {
-            return img.clone();
+            return Cow::Borrowed(img);
         }
         let factor = self.settings.realtime_upscale_factor.clamp(1.0, 4.0);
         match self.settings.realtime_upscale_mode {
             UpscaleMode::Standard => {
                 if factor <= 1.0 {
-                    return img.clone();
+                    return Cow::Borrowed(img);
                 }
                 let new_w = (img.width() as f32 * factor) as u32;
                 let new_h = (img.height() as f32 * factor) as u32;
@@ -4622,44 +4655,57 @@ impl PhotosApp {
                     upscaled =
                         high_pass_sharpen(&upscaled, self.settings.realtime_upscale_sharpen_amount);
                 }
-                upscaled
+                Cow::Owned(upscaled)
             }
             UpscaleMode::Fsr1 => {
-                let scaled = if self.settings.fsr_easu_enabled && factor > 1.0 {
+                let scaled: Cow<'a, RgbaImage> = if self.settings.fsr_easu_enabled && factor > 1.0 {
                     let new_w = (img.width() as f32 * factor) as u32;
                     let new_h = (img.height() as f32 * factor) as u32;
-                    fast_resize(img, new_w, new_h, UpscaleFilter::Mitchell).unwrap_or_else(|_| {
-                        imageops::resize(img, new_w, new_h, imageops::FilterType::CatmullRom)
-                    })
+                    Cow::Owned(
+                        fast_resize(img, new_w, new_h, UpscaleFilter::Mitchell).unwrap_or_else(
+                            |_| {
+                                imageops::resize(
+                                    img,
+                                    new_w,
+                                    new_h,
+                                    imageops::FilterType::CatmullRom,
+                                )
+                            },
+                        ),
+                    )
                 } else {
-                    img.clone()
+                    Cow::Borrowed(img)
                 };
                 // Skip CPU RCAS when GPU shader material is active (handled live at 0 ms in draw)
                 if self.rcas_gpu_material.is_some() {
                     scaled
                 } else {
-                    Self::apply_rcas_sharpen(
+                    Cow::Owned(Self::apply_rcas_sharpen(
                         &scaled,
                         self.settings.fsr_rcas_sharpness,
                         self.settings.fsr_anti_ringing,
-                    )
+                    ))
                 }
             }
             UpscaleMode::Nis => {
-                let scaled = if factor > 1.0 {
+                let scaled: Cow<'a, RgbaImage> = if factor > 1.0 {
                     let new_w = (img.width() as f32 * factor) as u32;
                     let new_h = (img.height() as f32 * factor) as u32;
-                    fast_resize(img, new_w, new_h, UpscaleFilter::Lanczos).unwrap_or_else(|_| {
-                        imageops::resize(img, new_w, new_h, imageops::FilterType::Lanczos3)
-                    })
+                    Cow::Owned(
+                        fast_resize(img, new_w, new_h, UpscaleFilter::Lanczos).unwrap_or_else(
+                            |_| {
+                                imageops::resize(img, new_w, new_h, imageops::FilterType::Lanczos3)
+                            },
+                        ),
+                    )
                 } else {
-                    img.clone()
+                    Cow::Borrowed(img)
                 };
                 // Skip CPU NIS when GPU shader material is active (handled live at 0 ms in draw)
                 if self.nis_gpu_material.is_some() {
                     scaled
                 } else {
-                    Self::apply_nis_sharpen(&scaled, self.settings.nis_sharpness)
+                    Cow::Owned(Self::apply_nis_sharpen(&scaled, self.settings.nis_sharpness))
                 }
             }
         }
@@ -4672,8 +4718,12 @@ impl PhotosApp {
 
     fn refresh_preview_texture(&mut self) {
         self.overlay_composite_preview_dirty = true;
-        // Always use full resolution base_img for sharp display, like Windows Photos
-        let adjusted = apply_adjustments(&self.base_img, self.adj);
+        // Skip full-res apply_adjustments allocation when adjustments are at default
+        let adjusted: std::borrow::Cow<'_, RgbaImage> = if self.adj == Adjustments::default() {
+            std::borrow::Cow::Borrowed(&self.base_img)
+        } else {
+            std::borrow::Cow::Owned(apply_adjustments(&self.base_img, self.adj))
+        };
         if self.mode != EditorMode::Viewer {
             self.display_tex = rgba_to_tex(&adjusted);
             self.upscale_cache_key = None;
@@ -4692,7 +4742,9 @@ impl PhotosApp {
             // Use cached upscaled texture
             self.display_tex = self.upscale_cache_tex.clone().unwrap();
         } else {
-            // Need to upscale
+            // Drop old texture refs before uploading new one to avoid peak doubling
+            self.upscale_cache_tex = None;
+            self.display_tex = Texture2D::empty();
             let upscaled = self.apply_realtime_upscale(&adjusted);
             self.display_tex = rgba_to_tex(&upscaled);
 
@@ -4992,6 +5044,9 @@ impl PhotosApp {
     }
 
     fn commit_base_change(&mut self, new_img: RgbaImage) {
+        if self.original_img.is_none() {
+            self.original_img = Some(self.base_img.clone());
+        }
         self.record_base_history();
         self.base_img = new_img;
         self.mark_preview_source_changed();
@@ -5148,7 +5203,9 @@ impl PhotosApp {
             return;
         }
         self.record_base_history();
-        self.base_img = self.original_img.clone();
+        if let Some(orig) = self.original_img.take() {
+            self.base_img = orig;
+        }
         self.mark_preview_source_changed();
         self.adj = Adjustments::default();
         self.crop_norm = [0.0, 0.0, 1.0, 1.0];
@@ -8459,7 +8516,7 @@ impl PhotosApp {
                         self.add_clipboard_overlay(prepared.base);
                     } else {
                         self.finish_prepared_image(
-                            prepared.original,
+                            Some(prepared.original),
                             prepared.base,
                             prepared.preview,
                             None,
@@ -8511,7 +8568,7 @@ impl PhotosApp {
 
         if let Some(ref rx) = self.prefetch_rx {
             while let Ok((p, img)) = rx.try_recv() {
-                if self.prefetch_cache.len() >= 4 {
+                if self.prefetch_cache.len() >= 2 {
                     if let Some(old_key) = self.prefetch_cache.keys().next().cloned() {
                         self.prefetch_cache.remove(&old_key);
                     }
