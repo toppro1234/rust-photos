@@ -177,6 +177,121 @@ impl Default for Adjustments {
     }
 }
 
+pub const ADJUSTMENT_PRESET_NAMES: [&str; 10] = [
+    "Vivid",
+    "Warm Sunset",
+    "Cool Breeze",
+    "Cinematic",
+    "Vintage Film",
+    "Golden Hour",
+    "Soft Pastel",
+    "Moody Dark",
+    "Crisp HDR",
+    "Noir B&W",
+];
+
+impl Adjustments {
+    pub fn preset(index: usize) -> Self {
+        let mut p = Self::default();
+        match index {
+            0 => {
+                // Vivid
+                p.contrast = 0.22;
+                p.saturation = 0.34;
+                p.highlights = -0.12;
+                p.shadows = 0.16;
+                p.sharpen = 0.16;
+            }
+            1 => {
+                // Warm Sunset
+                p.exposure = 0.06;
+                p.contrast = 0.12;
+                p.highlights = -0.14;
+                p.shadows = 0.12;
+                p.saturation = 0.18;
+                p.warmth = 0.34;
+                p.tint = 0.08;
+            }
+            2 => {
+                // Cool Breeze
+                p.contrast = 0.10;
+                p.highlights = 0.08;
+                p.saturation = -0.06;
+                p.warmth = -0.30;
+                p.tint = -0.06;
+            }
+            3 => {
+                // Cinematic
+                p.contrast = 0.24;
+                p.highlights = -0.18;
+                p.shadows = -0.10;
+                p.saturation = -0.14;
+                p.warmth = -0.08;
+                p.vignette = 0.28;
+                p.advanced.curve_shadows = -0.12;
+                p.advanced.dehaze = 0.10;
+            }
+            4 => {
+                // Vintage Film
+                p.contrast = -0.08;
+                p.shadows = 0.16;
+                p.saturation = -0.24;
+                p.warmth = 0.20;
+                p.vignette = 0.24;
+                p.grain = 0.22;
+                p.advanced.curve_shadows = 0.14;
+            }
+            5 => {
+                // Golden Hour
+                p.exposure = 0.08;
+                p.contrast = 0.10;
+                p.highlights = -0.12;
+                p.shadows = 0.16;
+                p.saturation = 0.22;
+                p.warmth = 0.40;
+                p.vignette = 0.14;
+            }
+            6 => {
+                // Soft Pastel
+                p.brightness = 0.10;
+                p.contrast = -0.18;
+                p.highlights = -0.12;
+                p.shadows = 0.24;
+                p.saturation = -0.16;
+                p.blur = 0.06;
+            }
+            7 => {
+                // Moody Dark
+                p.exposure = -0.20;
+                p.contrast = 0.26;
+                p.shadows = -0.14;
+                p.saturation = -0.24;
+                p.vignette = 0.36;
+                p.advanced.dehaze = 0.14;
+            }
+            8 => {
+                // Crisp HDR
+                p.contrast = 0.18;
+                p.highlights = -0.24;
+                p.shadows = 0.28;
+                p.saturation = 0.12;
+                p.sharpen = 0.32;
+                p.advanced.dehaze = 0.18;
+            }
+            _ => {
+                // Noir B&W
+                p.contrast = 0.32;
+                p.highlights = 0.10;
+                p.shadows = -0.12;
+                p.vignette = 0.26;
+                p.grain = 0.14;
+                p.advanced.black_and_white = true;
+            }
+        }
+        p
+    }
+}
+
 fn advanced_is_identity(adj: AdvancedAdjustments) -> bool {
     !adj.auto_color
         && !adj.auto_levels

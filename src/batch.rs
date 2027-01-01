@@ -1560,6 +1560,32 @@ impl PhotosApp {
                     self.batch_adj = Adjustments::default();
                     self.refresh_batch_preview();
                 }
+                y += 38.0;
+
+                self.text(
+                    "Presets",
+                    px,
+                    y + 12.0,
+                    12.5,
+                    self.palette.text_muted,
+                );
+                y += 22.0;
+                let preset_w = (pw - 6.0) * 0.5;
+                for (i, &label) in editor::ADJUSTMENT_PRESET_NAMES.iter().enumerate() {
+                    let col = (i % 2) as f32;
+                    let row = (i / 2) as f32;
+                    let r = Rect::new(
+                        px + col * (preset_w + 6.0),
+                        y + row * 32.0,
+                        preset_w,
+                        26.0,
+                    );
+                    if self.button(r, label, false, false) {
+                        self.batch_adj = Adjustments::preset(i);
+                        self.refresh_batch_preview();
+                    }
+                }
+                y += ((editor::ADJUSTMENT_PRESET_NAMES.len() + 1) / 2) as f32 * 32.0 + 6.0;
             }
             BatchTab::Effects => {
                 self.text(
